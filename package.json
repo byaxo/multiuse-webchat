@@ -1,0 +1,26 @@
+{
+  "name": "multiuse-webchat",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Self-hosted real-time chat for small communities, friends and teams.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.js",
+    "adduser": "node --env-file-if-exists=.env scripts/adduser.js",
+    "test": "node scripts/test-template.js && node scripts/verify-features.js",
+    "test:browser": "node scripts/test-template.js --browser"
+  },
+  "engines": {
+    "node": ">=22.9.0"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "better-sqlite3": "^12.0.0",
+    "express": "^4.21.2",
+    "multer": "^2.0.2",
+    "socket.io": "^4.8.1"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.0"
+  }
+}
