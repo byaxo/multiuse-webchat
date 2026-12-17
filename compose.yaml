@@ -1,0 +1,21 @@
+services:
+  chat:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PORT:-3000}:3000"
+    environment:
+      APP_NAME: ${APP_NAME:-multiuse-webchat}
+      BIND_HOST: 0.0.0.0
+      LOCAL_DOCKER_SETUP: "true" # Only with the loopback port binding above
+      ALLOW_REGISTER: ${ALLOW_REGISTER:-true}
+      INVITE_CODE: ${INVITE_CODE:-}
+      BOOTSTRAP_PASSWORD: ${BOOTSTRAP_PASSWORD:-}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-10}
+      MAX_PROFILE_IMAGE_MB: ${MAX_PROFILE_IMAGE_MB:-5}
+      GIPHY_API_KEY: ${GIPHY_API_KEY:-}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+    volumes:
+      - ./data:/data
+      - ./rooms.json:/app/rooms.json:ro
+      - ./admins.json:/app/admins.json:ro
