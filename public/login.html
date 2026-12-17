@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#12203a">
+  <link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <title>Sign in</title>
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="login-body">
+  <label class="theme-switch theme-switch-floating" title="Switch between light and dark mode">
+    <input id="theme-toggle" type="checkbox" role="switch" aria-label="Dark mode">
+    <span class="theme-track" aria-hidden="true"><span></span></span>
+    <span id="theme-label">Light</span>
+  </label>
+  <main class="login-card">
+    <div class="brand-lockup">
+      <img
+        src="/logo.svg"
+        alt=""
+        class="brand-logo"
+      >
+      <h1 class="brand" id="brand">multiuse-webchat</h1>
+    </div>
+    <p class="login-sub" id="sub">Sign in to join the conversation.</p>
+
+    <div class="tabs" id="tabs" role="tablist" hidden>
+      <button type="button" class="tab" role="tab" data-mode="login" aria-selected="true">Sign in</button>
+      <button type="button" class="tab" role="tab" data-mode="register" aria-selected="false">Create account</button>
+    </div>
+
+    <form id="form" method="post" novalidate>
+      <label class="field">Username
+        <input id="username" name="username" autocomplete="username" maxlength="20" autocapitalize="none" autocorrect="off" spellcheck="false" required>
+      </label>
+      <label class="field">Password
+        <input id="password" name="password" type="password" autocomplete="current-password" maxlength="72" required>
+      </label>
+      <label class="field" id="invite-wrap" hidden>Invite code
+        <input id="invite" name="invite" autocomplete="off" autocapitalize="none" spellcheck="false">
+      </label>
+      <p class="error" id="error" role="alert" hidden></p>
+      <button type="submit" class="btn-primary" id="submit">Sign in</button>
+    </form>
+  </main>
+  <script src="/login.js"></script>
+</body>
+</html>
