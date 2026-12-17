@@ -1,0 +1,17 @@
+[Unit]
+Description=multiuse-webchat
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/multiuse-webchat
+EnvironmentFile=-/opt/multiuse-webchat/.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node server.js
+Restart=always
+RestartSec=3
+User=www-data
+Group=www-data
+
+[Install]
+WantedBy=multi-user.target
