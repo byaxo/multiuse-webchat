@@ -1,0 +1,6 @@
+[
+  { "slug": "general", "name": "General", "icon": "💬", "description": "Say hello and catch up with everyone." },
+  { "slug": "announcements", "name": "Announcements", "icon": "📢", "description": "Share updates, events and important dates." },
+  { "slug": "projects", "name": "Projects", "icon": "🛠️", "description": "Plan work, share progress and ask for feedback." },
+  { "slug": "off-topic", "name": "Off-topic", "icon": "☕", "description": "Hobbies, weekend plans and everything in between." }
+]
