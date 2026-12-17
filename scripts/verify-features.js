@@ -1,0 +1,312 @@
+'use strict';
+
+// Integration verification against disposable data only. Run: node scripts/verify-features.js
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const net = require('node:net');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const Database = require('better-sqlite3');
+const bcrypt = require('bcryptjs');
+
+const root = path.resolve(__dirname, '..');
+const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'multiuse-webchat-verify-'));
+const dataDir = path.join(temporaryRoot, 'data');
+const dbPath = path.join(dataDir, 'chat.db');
+const imageName = `${'a'.repeat(32)}.png`;
+const roomsFile = path.join(temporaryRoot, 'rooms.json');
+const adminsFile = path.join(temporaryRoot, 'admins.json');
+const password = 'verification-pass-123';
+let serverProcess, base, logs = '';
+const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+function prepareLegacyFixture() {
+  fs.mkdirSync(path.join(dataDir, 'uploads'), { recursive: true });
+  fs.writeFileSync(roomsFile, JSON.stringify([
+    { slug: 'general', name: 'General', icon: '💬' },
+    { slug: 'legacy', name: 'Legacy channel', icon: '🔧' },
+    { slug: 'secret', name: 'Secret channel', icon: '🔐' },
+  ]));
+  fs.writeFileSync(adminsFile, JSON.stringify(['admin']));
+  const legacy = new Database(dbPath);
+  legacy.pragma('foreign_keys = ON');
+  legacy.exec(`
+    CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      pass_hash TEXT NOT NULL, color TEXT NOT NULL, created_at INTEGER NOT NULL,
+      disabled_at INTEGER, bio TEXT NOT NULL DEFAULT '', avatar TEXT, must_change_password INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE rooms (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', icon TEXT NOT NULL DEFAULT '💬',
+      position INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1,
+      origin TEXT NOT NULL DEFAULT 'file', disabled_by_admin INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT,
+      room_id INTEGER NOT NULL REFERENCES rooms(id), user_id INTEGER NOT NULL REFERENCES users(id),
+      text TEXT NOT NULL DEFAULT '', image TEXT, created_at INTEGER NOT NULL, deleted_at INTEGER,
+      deleted_by INTEGER REFERENCES users(id), reply_to INTEGER REFERENCES messages(id) ON DELETE SET NULL);
+    CREATE TABLE user_rooms (user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE, created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, room_id));
+    CREATE TABLE message_hearts (message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, created_at INTEGER NOT NULL,
+      PRIMARY KEY (message_id, user_id));
+    CREATE TABLE schema_migrations (id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL);
+    INSERT INTO schema_migrations VALUES ('2026-12-user-room-access-v1', 1);
+  `);
+  const hash = bcrypt.hashSync(password, 10);
+  for (const username of ['admin', 'alice', 'bob', 'outsider']) {
+    legacy.prepare('INSERT INTO users (username, pass_hash, color, created_at) VALUES (?, ?, ?, ?)').run(username, hash, '#835ac8', Date.now());
+  }
+  for (const [index, room] of JSON.parse(fs.readFileSync(roomsFile, 'utf8')).entries()) {
+    legacy.prepare('INSERT INTO rooms (slug, name, icon, position) VALUES (?, ?, ?, ?)').run(room.slug, room.name, room.icon, index);
+  }
+  for (const [userId, roomId] of [[2, 1], [2, 2], [3, 1], [4, 3]]) {
+    legacy.prepare('INSERT INTO user_rooms VALUES (?, ?, ?)').run(userId, roomId, Date.now());
+  }
+  const insertMessage = legacy.prepare('INSERT INTO messages (room_id, user_id, text, image, created_at, reply_to) VALUES (?, ?, ?, ?, ?, ?)');
+  insertMessage.run(1, 2, 'Pinned message with an uploaded image', imageName, Date.now(), null);
+  insertMessage.run(1, 3, 'Reply which must survive permanent deletion', null, Date.now(), 1);
+  insertMessage.run(1, 2, 'Legacy heart to migrate', null, Date.now(), null);
+  insertMessage.run(3, 4, 'Private message', null, Date.now(), null);
+  legacy.prepare('INSERT INTO message_hearts VALUES (3, 2, ?)').run(Date.now());
+  legacy.close();
+  fs.writeFileSync(path.join(dataDir, 'uploads', imageName), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==', 'base64'));
+}
+
+async function unusedPort() {
+  const listener = net.createServer();
+  listener.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const port = listener.address().port;
+  await new Promise((resolve, reject) => listener.close((error) => error ? reject(error) : resolve()));
+  return port;
+}
+
+async function startServer() {
+  const port = await unusedPort();
+  base = `http://127.0.0.1:${port}`;
+  serverProcess = spawn(process.execPath, ['server.js'], {
+    cwd: root,
+    env: { ...process.env, BIND_HOST: '127.0.0.1', BOOTSTRAP_PASSWORD: '', PORT: String(port), DATA_DIR: dataDir, ROOMS_FILE: roomsFile, ADMINS_FILE: adminsFile,
+      ALLOW_REGISTER: 'true', INVITE_CODE: '', TRUST_PROXY: 'false', CLIENT_IP_HEADER: '', GIPHY_API_KEY: '' },
+    stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  serverProcess.stdout.on('data', (chunk) => { logs += chunk; });
+  serverProcess.stderr.on('data', (chunk) => { logs += chunk; });
+  for (let attempt = 0; attempt < 80; attempt++) {
+    if (serverProcess.exitCode !== null) throw new Error(`Server exited during startup:\n${logs}`);
+    try { if ((await fetch(`${base}/healthz`, { signal: AbortSignal.timeout(1000) })).ok) return; } catch { /* server is starting */ }
+    await pause(100);
+  }
+  throw new Error(`Server did not become ready:\n${logs}`);
+}
+
+async function stopServer() {
+  if (!serverProcess || serverProcess.exitCode !== null) return;
+  const exited = once(serverProcess, 'exit');
+  serverProcess.kill('SIGTERM');
+  await Promise.race([exited, pause(7000)]);
+  if (serverProcess.exitCode === null) { serverProcess.kill('SIGKILL'); await exited; }
+}
+
+function client(cookie = '') {
+  return {
+    cookie,
+    async request(url, method = 'GET', body, status = 200) {
+      const headers = { Cookie: this.cookie };
+      const options = { method, headers, redirect: 'manual', signal: AbortSignal.timeout(10000) };
+      if (body !== undefined) {
+        if (body instanceof FormData) options.body = body;
+        else { headers['Content-Type'] = 'application/json'; options.body = JSON.stringify(body); }
+      }
+      const response = await fetch(base + url, options);
+      const returnedCookie = response.headers.get('set-cookie');
+      if (returnedCookie) this.cookie = returnedCookie.split(';')[0];
+      const result = await response.json().catch(() => ({}));
+      if (status !== null) assert.equal(response.status, status, `${method} ${url}: ${JSON.stringify(result)}`);
+      return { status: response.status, body: result, response };
+    },
+  };
+}
+
+async function login(username) {
+  const connection = client();
+  await connection.request('/api/login', 'POST', { username, password });
+  return connection;
+}
+
+async function socketSession(connection) {
+  const initial = await fetch(`${base}/socket.io/?EIO=4&transport=polling`, { headers: { Cookie: connection.cookie }, signal: AbortSignal.timeout(5000) });
+  const openPacket = await initial.text();
+  assert.ok(openPacket.startsWith('0{'), `Engine.IO should open: ${openPacket}`);
+  const sid = JSON.parse(openPacket.slice(1)).sid;
+  const endpoint = `${base}/socket.io/?EIO=4&transport=polling&sid=${encodeURIComponent(sid)}`;
+  await fetch(endpoint, { method: 'POST', headers: { Cookie: connection.cookie, 'Content-Type': 'text/plain' }, body: '40', signal: AbortSignal.timeout(5000) });
+  const packet = await (await fetch(endpoint, { headers: { Cookie: connection.cookie }, signal: AbortSignal.timeout(5000) })).text();
+  return { endpoint, packet, connection, events: packet.split('\x1e').filter((value) => value.startsWith('42')).map((value) => JSON.parse(value.slice(2))) };
+}
+
+async function sendSocket(session, name, payload) {
+  const response = await fetch(session.endpoint, { method: 'POST', headers: { Cookie: session.connection.cookie, 'Content-Type': 'text/plain' }, body: `42${JSON.stringify([name, payload])}`, signal: AbortSignal.timeout(5000) });
+  assert.equal(response.status, 200, `socket accepts ${name} packet`);
+}
+
+async function expectSocketEvent(session, name, predicate = () => true) {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const index = session.events.findIndex((event) => event[0] === name && predicate(event[1]));
+    if (index >= 0) return session.events.splice(index, 1)[0][1];
+    const response = await fetch(session.endpoint, { headers: { Cookie: session.connection.cookie }, signal: AbortSignal.timeout(Math.max(100, deadline - Date.now())) });
+    assert.equal(response.status, 200, 'existing Socket.IO session stays connected');
+    for (const packet of (await response.text()).split('\x1e')) {
+      if (packet.startsWith('42')) session.events.push(JSON.parse(packet.slice(2)));
+      else if (packet === '2') await fetch(session.endpoint, { method: 'POST', headers: { Cookie: session.connection.cookie, 'Content-Type': 'text/plain' }, body: '3', signal: AbortSignal.timeout(3000) });
+    }
+  }
+  assert.fail(`Expected ${name} event for existing socket`);
+}
+
+async function main() {
+  prepareLegacyFixture();
+  await startServer();
+  const admin = await login('admin'), alice = await login('alice'), bob = await login('bob'), outsider = await login('outsider');
+  const anonymous = client();
+  const adminLive = await socketSession(admin);
+
+  console.log('Checking migration, emoji reactions, pins, and access boundaries…');
+  const history = (await alice.request('/api/rooms/general/messages')).body.messages;
+  const legacyHeart = history.find((message) => message.id === 3).reactions.find((reaction) => reaction.emoji === '❤️');
+  assert.equal(legacyHeart.count, 1, 'existing hearts migrate to emoji reactions');
+  assert.deepEqual(legacyHeart.userIds, [2]);
+  await anonymous.request('/api/rooms/general/pins', 'GET', undefined, 401);
+  await alice.request('/api/messages/1/pin', 'PUT', {}, 403);
+  await admin.request('/api/messages/1/pin', 'PUT', {});
+  await expectSocketEvent(adminLive, 'message-pinned', (event) => event.id === 1 && event.pinned === true);
+  const pins = (await alice.request('/api/rooms/general/pins')).body.messages;
+  assert.equal(pins.length, 1); assert.equal(pins[0].id, 1); assert.equal(pins[0].pinned, true);
+  await outsider.request('/api/rooms/general/pins', 'GET', undefined, 404);
+  await alice.request('/api/messages/4/reactions', 'POST', { emoji: '😀' }, 404);
+  for (const emoji of ['😀', '👩🏽‍💻', '❤️']) {
+    const result = await alice.request('/api/messages/1/reactions', 'POST', { emoji });
+    assert.ok(result.body.reactions.some((reaction) => reaction.emoji === emoji && reaction.userIds.includes(2)));
+  }
+  await bob.request('/api/messages/1/reactions', 'POST', { emoji: '😀' });
+  const reactors = (await alice.request(`/api/messages/1/reactions?emoji=${encodeURIComponent('😀')}`)).body.users;
+  assert.deepEqual(reactors.map((user) => user.id).sort(), [2, 3]);
+  const toggled = await alice.request('/api/messages/1/reactions', 'POST', { emoji: '😀' });
+  assert.equal(toggled.body.active, false);
+  assert.equal(toggled.body.reactions.find((reaction) => reaction.emoji === '😀').count, 1);
+  await alice.request('/api/messages/1/reactions', 'POST', { emoji: '<script>bad</script>' }, 400);
+
+  console.log('Checking permanent deletion and display name identity…');
+  const deniedDelete = await alice.request('/api/messages/1/permanent', 'DELETE', undefined, null);
+  assert.ok([403, 404].includes(deniedDelete.status));
+  await admin.request('/api/messages/1/permanent', 'DELETE');
+  const afterDelete = (await bob.request('/api/rooms/general/messages')).body.messages;
+  assert.ok(!afterDelete.some((message) => message.id === 1));
+  assert.equal(afterDelete.find((message) => message.id === 2).replyTo, null);
+  assert.equal((await alice.request('/api/rooms/general/pins')).body.messages.length, 0);
+  assert.equal(fs.existsSync(path.join(dataDir, 'uploads', imageName)), false);
+  const checkDb = new Database(dbPath, { readonly: true });
+  assert.equal(checkDb.prepare('SELECT COUNT(*) AS count FROM message_reactions WHERE message_id=1').get().count, 0);
+  assert.equal(checkDb.prepare('SELECT COUNT(*) AS count FROM messages WHERE id=1').get().count, 0);
+  assert.deepEqual(checkDb.pragma('foreign_key_check'), []);
+  checkDb.close();
+  await alice.request('/api/messages/3', 'DELETE');
+  assert.equal((await bob.request('/api/rooms/general/messages')).body.messages.find((message) => message.id === 3).deleted, true);
+  const profile = new FormData(); profile.set('bio', 'Changed profile'); profile.set('displayName', 'Alice Updated ✨');
+  await alice.request('/api/profile', 'POST', profile);
+  const renamedMe = (await alice.request('/api/me')).body.user;
+  assert.equal(renamedMe.username, 'alice'); assert.equal(renamedMe.displayName, 'Alice Updated ✨');
+  await login('alice');
+  const adminProfile = new FormData(); adminProfile.set('bio', ''); adminProfile.set('displayName', 'Admin Display Name');
+  await admin.request('/api/profile', 'POST', adminProfile);
+  assert.equal((await admin.request('/api/me')).body.isAdmin, true, 'admin privilege follows login username');
+
+  console.log('Checking all-channel edits, ordering, and GIF configuration…');
+  await alice.request('/api/admin/rooms/order', 'PUT', { slugs: ['secret', 'legacy', 'general'] }, 403);
+  await admin.request('/api/admin/rooms/order', 'PUT', { slugs: ['secret', 'legacy', 'general'] });
+  await admin.request('/api/admin/rooms/order', 'PUT', { slugs: ['general', 'general'] }, 400);
+  await admin.request('/api/admin/rooms/general', 'PATCH', { slug: 'general', name: 'General Updated', icon: '🌍', description: 'Edited existing default room' });
+  await admin.request('/api/admin/rooms/legacy', 'PATCH', { slug: 'renamed', name: 'Renamed existing room', icon: '🔨', description: 'Persist this' });
+  assert.deepEqual((await admin.request('/api/admin/overview')).body.rooms.map((room) => room.slug), ['secret', 'renamed', 'general']);
+  await alice.request('/api/rooms/renamed/messages');
+  await alice.request('/api/rooms/legacy/messages', 'GET', undefined, 404);
+  const gifs = await alice.request('/api/gifs/config');
+  assert.equal(gifs.body.enabled, false, 'unconfigured GIF service reports disabled');
+  const unavailableGif = await alice.request('/api/rooms/general/gif', 'POST', { id: 'knownSafeExample' }, 503);
+  assert.match(unavailableGif.body.error, /GIPHY|configur|key/i);
+  const invalidGif = await alice.request('/api/rooms/general/gif', 'POST', { id: 'https://127.0.0.1/private' }, null);
+  assert.ok([400, 503].includes(invalidGif.status), 'arbitrary URLs cannot be sent as GIF IDs');
+
+  console.log('Checking existing administrator sockets join newly created and restored channels…');
+  await admin.request('/api/admin/rooms', 'POST', { slug: 'socket-room', name: 'Socket delivery regression' }, 201);
+  await expectSocketEvent(adminLive, 'rooms-changed');
+  await sendSocket(adminLive, 'message', { room: 'socket-room', text: 'Live message in newly created channel' });
+  await expectSocketEvent(adminLive, 'message', (message) => message.room === 'socket-room' && message.text === 'Live message in newly created channel');
+  await admin.request('/api/admin/rooms/socket-room', 'DELETE');
+  await expectSocketEvent(adminLive, 'rooms-changed');
+  await admin.request('/api/admin/rooms/socket-room/restore', 'POST', {});
+  await expectSocketEvent(adminLive, 'rooms-changed');
+  await sendSocket(adminLive, 'message', { room: 'socket-room', text: 'Live message in restored channel' });
+  await expectSocketEvent(adminLive, 'message', (message) => message.room === 'socket-room' && message.text === 'Live message in restored channel');
+  await admin.request('/api/admin/rooms/socket-room/permanent', 'DELETE');
+
+  console.log('Checking maintenance blocks live and new non-admin sessions…');
+  const connected = await socketSession(alice);
+  assert.ok(connected.packet.split('\x1e').some((packet) => packet.startsWith('40{')), `socket should authenticate: ${connected.packet}`);
+  await alice.request('/api/admin/maintenance', 'PUT', { enabled: true }, 403);
+  await admin.request('/api/admin/maintenance', 'PUT', { enabled: true });
+  const maintenance = (await anonymous.request('/api/maintenance')).body;
+  assert.equal(maintenance.enabled, true); assert.ok(maintenance.by);
+  const maintenanceMe = (await alice.request('/api/me')).body;
+  assert.deepEqual(maintenanceMe.rooms, []); assert.equal(maintenanceMe.maintenance.enabled, true);
+  for (const url of ['/api/rooms/general/messages', '/api/rooms/general/pins', '/api/rooms/general/users', '/api/messages/2/reactions?emoji=%F0%9F%98%80', '/api/notifications']) {
+    await alice.request(url, 'GET', undefined, 503);
+  }
+  const uppercaseRoute = await alice.request('/API/rooms/general/messages', 'GET', undefined, null);
+  assert.ok([404, 503].includes(uppercaseRoute.status), 'case aliases cannot bypass maintenance route checks');
+  await alice.request('/api/messages/2/reactions', 'POST', { emoji: '😀' }, 503);
+  await admin.request('/api/rooms/general/messages');
+  const disconnectedResponse = await fetch(connected.endpoint, { headers: { Cookie: alice.cookie }, signal: AbortSignal.timeout(5000) });
+  const disconnectedPackets = await disconnectedResponse.text();
+  assert.ok(disconnectedResponse.status === 400 || disconnectedPackets.includes('41') || disconnectedPackets.includes('maintenance-changed'), 'maintenance notifies or disconnects an existing user socket');
+  const refusedSocket = await socketSession(bob);
+  assert.ok(refusedSocket.packet.includes('44') && refusedSocket.packet.includes('maintenance'), `maintenance refuses new non-admin socket: ${refusedSocket.packet}`);
+  const anotherLogin = await login('bob');
+  assert.deepEqual((await anotherLogin.request('/api/me')).body.rooms, []);
+  const newDuringMaintenance = client();
+  await newDuringMaintenance.request('/api/register', 'POST', { username: 'duringmaint', password });
+  assert.deepEqual((await newDuringMaintenance.request('/api/me')).body.rooms, []);
+
+  console.log('Checking persistence across restart and deletion of every room…');
+  await stopServer(); await startServer();
+  assert.equal((await anonymous.request('/api/maintenance')).body.enabled, true);
+  await alice.request('/api/rooms/general/messages', 'GET', undefined, 503);
+  const persistedRooms = (await admin.request('/api/admin/overview')).body.rooms;
+  assert.deepEqual(persistedRooms.map((room) => room.slug), ['secret', 'renamed', 'general']);
+  assert.equal(persistedRooms.find((room) => room.slug === 'general').name, 'General Updated');
+  await admin.request('/api/admin/maintenance', 'PUT', { enabled: false });
+  await alice.request('/api/rooms/general/messages');
+  await admin.request('/api/admin/rooms/renamed/permanent', 'DELETE');
+  await admin.request('/api/admin/rooms/general/permanent', 'DELETE');
+  const fallbackUser = client(); await fallbackUser.request('/api/register', 'POST', { username: 'fallbackuser', password });
+  assert.deepEqual((await fallbackUser.request('/api/me')).body.rooms.map((room) => room.slug), ['secret']);
+  await admin.request('/api/admin/rooms/secret/permanent', 'DELETE');
+  assert.deepEqual((await admin.request('/api/me')).body.rooms, []);
+  const noRoomsUser = client(); await noRoomsUser.request('/api/register', 'POST', { username: 'noroomsuser', password });
+  assert.deepEqual((await noRoomsUser.request('/api/me')).body.rooms, []);
+  await stopServer(); await startServer();
+  assert.deepEqual((await admin.request('/api/admin/overview')).body.rooms, [], 'file-defined deleted rooms must not resurrect on restart');
+  const finalDb = new Database(dbPath, { readonly: true });
+  assert.deepEqual(finalDb.pragma('foreign_key_check'), []); finalDb.close();
+  console.log('PASS: isolated legacy migration, channels, pins, reactions, permanent removal, display names, GIF setup, and maintenance checks.');
+}
+
+main().catch((error) => { console.error(error); if (logs) console.error(logs); process.exitCode = 1; }).finally(async () => {
+  await stopServer();
+  const resolvedTemporaryRoot = path.resolve(temporaryRoot);
+  assert.equal(path.dirname(resolvedTemporaryRoot), path.resolve(os.tmpdir()), 'cleanup stays directly within the system temporary directory');
+  assert.ok(path.basename(resolvedTemporaryRoot).startsWith('multiuse-webchat-verify-'), 'cleanup only removes this verification fixture');
+  fs.rmSync(temporaryRoot, { recursive: true, force: true });
+});
