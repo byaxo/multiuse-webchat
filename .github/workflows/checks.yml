@@ -20,12 +20,22 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - run: npm audit --omit=dev --audit-level=high
+        if: matrix.node == 22
       - name: Validate container
         if: matrix.node == 22
         run: |
+          mkdir -p data
+          chmod 700 data
+          printf 'CHAT_UID=%s\nCHAT_GID=%s\n' "$(id -u)" "$(id -g)" > .env
           docker compose config --quiet
+          docker compose build
+          docker compose run --rm --no-deps -T chat node scripts/setup.js > /dev/null
           docker compose up --build --wait --wait-timeout 120
           curl --fail http://127.0.0.1:3000/healthz
+          curl --fail --silent http://127.0.0.1:3000/api/config | node -e "if(JSON.parse(require('fs').readFileSync(0)).allowRegister !== false) process.exit(1)"
+          docker compose exec -T chat sh -ec 'test "$(id -u)" != 0 && test -w /data && test ! -w /app && grep -Eq "^CapEff:[[:space:]]+0+$" /proc/self/status && grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/self/status'
+          docker compose exec -T chat node scripts/setup.js | grep -q 'Already initialized'
       - name: Stop container
         if: always() && matrix.node == 22
         run: docker compose down

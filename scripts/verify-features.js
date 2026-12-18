@@ -88,7 +88,7 @@ async function startServer() {
   serverProcess = spawn(process.execPath, ['server.js'], {
     cwd: root,
     env: { ...process.env, BIND_HOST: '127.0.0.1', BOOTSTRAP_PASSWORD: '', PORT: String(port), DATA_DIR: dataDir, ROOMS_FILE: roomsFile, ADMINS_FILE: adminsFile,
-      ALLOW_REGISTER: 'true', INVITE_CODE: '', TRUST_PROXY: 'false', CLIENT_IP_HEADER: '', GIPHY_API_KEY: '' },
+      ALLOW_REGISTER: 'true', INVITE_CODE: '', TRUST_PROXY: 'false', PUBLIC_ORIGIN: '', CLIENT_IP_HEADER: '', GIPHY_API_KEY: '' },
     stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
   });
   serverProcess.stdout.on('data', (chunk) => { logs += chunk; });

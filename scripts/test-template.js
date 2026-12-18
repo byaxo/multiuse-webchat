@@ -6,18 +6,19 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
 const Database = require('better-sqlite3');
 const root = path.resolve(__dirname, '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'multiuse-webchat-test-'));
-const starter = 'ChangeMe-Now!';
+let starter;
 const password = require('node:crypto').randomBytes(18).toString('hex');
 const env = {
   ...process.env, BIND_HOST: '127.0.0.1', APP_NAME: '', TRUST_PROXY: 'false',
   DATA_DIR: path.join(temp, 'data'), ROOMS_FILE: path.join(temp, 'rooms.json'),
-  ADMINS_FILE: path.join(temp, 'admins.json'), ALLOW_REGISTER: 'true', INVITE_CODE: '',
+  ADMINS_FILE: path.join(temp, 'admins.json'), ALLOW_REGISTER: '', INVITE_CODE: '', PUBLIC_ORIGIN: '',
+  MAX_UPLOAD_MB: '10', MAX_PROFILE_IMAGE_MB: '5',
   BOOTSTRAP_PASSWORD: '', CLIENT_IP_HEADER: '', GIPHY_API_KEY: '',
 };
 let server, origin, logs = '';
@@ -160,18 +161,42 @@ async function main() {
   fs.copyFileSync(path.join(root, 'rooms.json'),env.ROOMS_FILE);
   fs.copyFileSync(path.join(root, 'admins.json'),env.ADMINS_FILE);
   assert.deepEqual(JSON.parse(fs.readFileSync(env.ADMINS_FILE)), ['admin']);
+  const invoke = (file, overrides = {}) => spawnSync(process.execPath, [file], {
+    cwd: root, env: { ...env, ...overrides, PORT: '31498' }, encoding: 'utf8', windowsHide: true, timeout: 5000,
+  });
+  const uninitialized = invoke('server.js');
+  assert.equal(uninitialized.status, 1);
+  assert.match(uninitialized.stderr, /scripts\/setup\.js/);
+  const invalid = invoke('server.js', { ALLOW_REGISTER: 'typo' });
+  assert.match(invalid.stderr, /ALLOW_REGISTER must be/);
+  const setup = invoke('scripts/setup.js');
+  assert.equal(setup.status, 0, setup.stderr);
+  starter = /Temporary password: ([A-Za-z0-9_-]{32})/.exec(setup.stdout)?.[1];
+  assert.ok(starter, 'only the one-off setup command prints a random password');
+  const repeat = invoke('scripts/setup.js');
+  assert.equal(repeat.status, 0);
+  assert.match(repeat.stdout, /Already initialized/);
+  assert(!repeat.stdout.includes('Temporary password:'));
+  if (process.argv.includes('--browser')) env.ALLOW_REGISTER = 'true';
   await start();
+  assert(!logs.includes(starter));
   checkDatabase();
   if (process.argv.includes('--browser')) return verifyUI();
   const first = client(), second = client();
   const credentials = { username:'admin', password:starter };
-  await first('/api/login',credentials,403,{'X-Forwarded-For':'127.0.0.1'});
+  assert.equal((await first('/api/config')).allowRegister,false);
+  await first('/api/register',{username:'visitor',password},403);
+  await first('/api/login',{username:'admin',password:'ChangeMe-Now!'},403);
+  const configResponse = await fetch(origin + '/api/config');
+  assert.match(configResponse.headers.get('cache-control'), /no-store/);
+  assert.equal(configResponse.headers.get('x-content-type-options'), 'nosniff');
   await first('/api/login',credentials);
   await second('/api/login',credentials);
   assert.deepEqual((await first('/api/me')).rooms,[]);
   await first('/api/admin/overview',undefined,403);
   await first('/api/rooms/general/messages',undefined,403);
   await first('/api/password/change',{currentPassword:starter,newPassword:starter},400);
+  await first('/api/password/change',{currentPassword:starter,newPassword:'too short'},400);
   await first('/api/password/change',{currentPassword:starter,newPassword:password});
   await second('/api/me',undefined,401);
   const admin = await first('/api/me');
@@ -179,6 +204,8 @@ async function main() {
   assert.equal(admin.appName, require('../package.json').name);
   assert.deepEqual(admin.rooms.map(room => room.slug),['general','announcements','projects','off-topic']);
   await stop();
+  env.ALLOW_REGISTER = 'true';
+  env.INVITE_CODE = 'group-settings-test';
   env.BOOTSTRAP_PASSWORD = 'new-test-override';
   await start();
   await second('/api/login',credentials,401);
@@ -186,11 +213,32 @@ async function main() {
   await second('/api/login',{username:'admin',password});
   assert.equal((await second('/api/me')).user.mustChangePassword,false);
   const member = client();
-  await member('/api/register',{username:'ADMIN', password},409);
-  await member('/api/register',{username:'visitor', password});
+  await member('/api/register',{username:'visitor',password},403);
+  await member('/api/register',{username:'ADMIN',password,invite:env.INVITE_CODE},409);
+  await member('/api/register',{username:'visitor',password,invite:env.INVITE_CODE});
   assert.deepEqual((await member('/api/me')).rooms.map(room => room.slug),['general']);
   await member('/api/admin/overview',undefined,403);
   await stop();
+  env.TRUST_PROXY = '1';
+  env.PUBLIC_ORIGIN = 'https://chat.example.test';
+  await start();
+  const proxy = { Host: 'chat.example.test', Origin: env.PUBLIC_ORIGIN, 'X-Forwarded-Proto':'https' };
+  const proxyRequest = (headers) => new Promise((resolve,reject) => {
+    const req = require('node:http').request(origin + '/api/login', {
+      method:'POST', headers: { 'Content-Type':'application/json', ...headers },
+    }, res => { res.resume(); resolve(res); });
+    req.on('error',reject);
+    req.end(JSON.stringify({username:'admin',password}));
+  });
+  assert.equal((await proxyRequest({})).statusCode,403);
+  const signedIn = await proxyRequest(proxy);
+  assert.equal(signedIn.statusCode,200);
+  const cookie = signedIn.headers['set-cookie'][0];
+  for (const flag of ['Secure','HttpOnly','SameSite=Lax']) assert(cookie.includes(flag));
+  await stop();
+  env.PUBLIC_ORIGIN = '';
+  env.TRUST_PROXY = 'false';
+  env.INVITE_CODE = '';
   env.DATA_DIR = path.join(temp,'private');
   fs.writeFileSync(env.ADMINS_FILE,'["admin","owner"]');
   await start();
