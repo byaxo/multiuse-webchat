@@ -8,8 +8,10 @@
     if (res.status === 401) { location.href = '/login'; return; }
     const body = await res.json();
     if (!res.ok) throw new Error(body.error || 'Could not load your account');
-    if (body.user.mustChangePassword) $('#subtitle').textContent = 'Before you enter the chat, replace your temporary password with a private one of at least 8 characters.';
-    else $('#subtitle').textContent = `Choose a new password with at least ${(await (await fetch('/api/config')).json()).minPasswordLength} characters.`;
+    const min = body.minPasswordLength;
+    $('#subtitle').textContent = body.user.mustChangePassword
+      ? `Before you enter the chat, replace your temporary password. Use at least ${min} characters and at most 72 bytes.`
+      : `Choose a new password with at least ${min} characters and at most 72 bytes.`;
   }).catch((e) => showError(e.message));
 
   form.addEventListener('submit', async (event) => {

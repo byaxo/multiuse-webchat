@@ -5,6 +5,7 @@
   "description": "Self-hosted real-time chat for small communities, friends and teams.",
   "main": "server.js",
   "scripts": {
+    "setup": "node --env-file-if-exists=.env scripts/setup.js",
     "start": "node --env-file-if-exists=.env server.js",
     "adduser": "node --env-file-if-exists=.env scripts/adduser.js",
     "test": "node scripts/test-template.js && node scripts/verify-features.js",

@@ -5,12 +5,14 @@ const crypto = require('crypto');
 const Database = require('better-sqlite3');
 const config = require('./config');
 
+if (process.platform !== 'win32') process.umask(0o077);
 const uploadsDir = path.join(config.dataDir, 'uploads');
 fs.mkdirSync(uploadsDir, { recursive: true });
 
 const db = new Database(path.join(config.dataDir, 'chat.db'));
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
+const hadAccessTable = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_rooms'").get();
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS users (
@@ -164,8 +166,12 @@ if (!db.prepare('SELECT 1 FROM schema_migrations WHERE id = ?').get(reactionMigr
 const legacyAccessMigration = '2026-12-user-room-access-v1';
 if (!db.prepare('SELECT 1 FROM schema_migrations WHERE id = ?').get(legacyAccessMigration)) {
   db.transaction(() => {
-    db.prepare(`INSERT OR IGNORE INTO user_rooms (user_id, room_id, created_at)
-      SELECT u.id, r.id, ? FROM users u CROSS JOIN rooms r WHERE r.active = 1`).run(Date.now());
+    // Do not widen existing grants. Very old databases without a permissions
+    // table get only General until an administrator assigns other channels.
+    if (!hadAccessTable) {
+      db.prepare(`INSERT OR IGNORE INTO user_rooms (user_id, room_id, created_at)
+        SELECT u.id, r.id, ? FROM users u CROSS JOIN rooms r WHERE r.active = 1 AND r.slug = 'general'`).run(Date.now());
+    }
     db.prepare('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)').run(legacyAccessMigration, Date.now());
   })();
 }
@@ -409,15 +415,17 @@ module.exports = {
   },
   getUserByName: (name) => q.userByName.get(name),
   // Record initialization even on an existing installation. Never recreate the
-  // public starter account after a reset, rename, or removal of the last user.
+  // first administrator account after a reset, rename, or removal of the last user.
   initializeAdmin: db.transaction((username, passwordHash) => {
     const marker = 'initial-admin-v1';
-    if (db.prepare('SELECT 1 FROM schema_migrations WHERE id = ?').get(marker)) return;
-    if (username && !db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
+    if (db.prepare('SELECT 1 FROM schema_migrations WHERE id = ?').get(marker)) return false;
+    const creating = !!username && !db.prepare('SELECT 1 FROM users LIMIT 1').get();
+    if (creating) {
       const account = module.exports.createUser(username, passwordHash());
       db.prepare('UPDATE users SET must_change_password = 1 WHERE id = ?').run(account.id);
     }
     db.prepare('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)').run(marker, Date.now());
+    return creating;
   }).immediate,
   createUser(username, passHash) {
     const info = q.insertUser.run(username, passHash, colorFor(username), Date.now());
@@ -437,6 +445,9 @@ module.exports = {
   createSession: (hash, userId) => q.insertSession.run(hash, userId, Date.now(), Date.now()),
   getSession: (hash) => q.getSession.get(hash, Date.now() - config.sessionMaxAgeMs),
   touchSession: (hash) => q.touchSession.run(Date.now(), hash),
+  purgeExpiredSessions() {
+    db.prepare('DELETE FROM sessions WHERE last_seen <= ?').run(Date.now() - config.sessionMaxAgeMs);
+  },
   deleteSession: (hash) => q.deleteSession.run(hash),
   insertMessage(room, user, text, image, replyTo = null, gifId = null) {
     const ts = Date.now();

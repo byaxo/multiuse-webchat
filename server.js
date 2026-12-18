@@ -14,40 +14,35 @@ const auth = require('./src/auth');
 const { normalizeEmoji } = require('./src/emoji-catalog');
 const gifs = require('./src/gifs');
 
-const ADMIN_USER_RE = /^[A-Za-z0-9_.-]{3,20}$/;
-let adminNames;
-try {
-  const parsed = JSON.parse(fs.readFileSync(config.adminsFile, 'utf8'));
-  if (!Array.isArray(parsed) || parsed.some((name) => typeof name !== 'string' || !ADMIN_USER_RE.test(name))) {
-    throw new Error('admins.json must be an array of valid usernames');
-  }
-  adminNames = new Set(parsed.map((name) => name.toLowerCase()));
-} catch (e) {
-  throw new Error(`Could not read ${config.adminsFile}: ${e.message}`);
+const { adminNames, initialAdmin, isAdmin } = require('./src/admins');
+const retiredPassword = 'ChangeMe-Now!';
+function validPassword(value) {
+  return typeof value === 'string' && [...value].length >= config.minPasswordLength &&
+    Buffer.byteLength(value) <= 72 && !/[\r\n]/.test(value) && value !== retiredPassword;
 }
-const isAdmin = (user) => !!user && adminNames.has(user.username.toLowerCase());
 
-const starterPassword = 'ChangeMe-Now!';
-db.initializeAdmin(adminNames.values().next().value, () => {
-  const password = process.env.BOOTSTRAP_PASSWORD || starterPassword;
-  if (password === starterPassword && !['127.0.0.1', '::1', 'localhost'].includes(config.host)
-      && process.env.LOCAL_DOCKER_SETUP !== 'true') {
-    throw new Error('Set a private BOOTSTRAP_PASSWORD before binding to the network.');
-  }
-  if (password.length < config.minPasswordLength || Buffer.byteLength(password) > 72) {
-    throw new Error('BOOTSTRAP_PASSWORD must contain at least 8 characters and at most 72 bytes.');
-  }
+// A fresh server stays closed until the operator explicitly initializes it.
+// Keep the private bootstrap override for existing unattended deployments.
+db.initializeAdmin(initialAdmin, () => {
+  const password = process.env.BOOTSTRAP_PASSWORD;
+  if (!password) throw new Error('No administrator yet. Run scripts/setup.js first. See README.md.');
+  if (!validPassword(password)) throw new Error('Use a private BOOTSTRAP_PASSWORD of at least 15 characters and at most 72 bytes.');
   return bcrypt.hashSync(password, 10);
 });
+delete process.env.BOOTSTRAP_PASSWORD;
 
-// The default listeners are loopback-only (Docker publishes to 127.0.0.1).
-// Reject proxied setup requests as an extra precaution against publishing a public password.
-function localSetup(req) {
-  const host = (req.hostname || '').toLowerCase();
-  const localAddress = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
-  return (localAddress || process.env.LOCAL_DOCKER_SETUP === 'true') &&
-    ['localhost', '127.0.0.1', '[::1]'].includes(host) &&
-    !['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-real-ip'].some(name => req.get(name));
+function requestOrigin(req) {
+  const scheme = req.socket.encrypted || (config.trustProxy && req.headers['x-forwarded-proto'] === 'https') ? 'https' : 'http';
+  const host = String(req.headers.host || '').toLowerCase();
+  if (!/^(?:[a-z0-9._-]+|\[[a-f0-9:]+\])(?::[0-9]{1,5})?$/.test(host)) return '';
+  try { return new URL(`${scheme}://${host}`).origin; } catch { return ''; }
+}
+
+function sameOrigin(req) {
+  const expected = requestOrigin(req);
+  if (!expected || (config.publicOrigin && expected !== config.publicOrigin)) return false;
+  return req.headers['sec-fetch-site'] !== 'cross-site' &&
+    (req.headers.origin === undefined || req.headers.origin === expected);
 }
 
 const publicDir = path.join(config.root, 'public');
@@ -55,13 +50,7 @@ const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
   maxHttpBufferSize: 1e5,
-  allowRequest: (req, callback) => {
-    const origin = req.headers.origin;
-    if (!origin) return callback(null, true); // Non-browser clients may omit Origin.
-    let originHost = '';
-    try { originHost = new URL(origin).host.toLowerCase(); } catch { /* Malformed origin */ }
-    callback(null, !!originHost && originHost === String(req.headers.host || '').toLowerCase());
-  },
+  allowRequest: (req, callback) => callback(null, sameOrigin(req)),
 });
 
 app.disable('x-powered-by');
@@ -70,17 +59,33 @@ app.set('trust proxy', config.trustProxy);
 
 /* Security headers */
 app.use((req, res, next) => {
+  if (req.path.startsWith('/api/') || req.path.startsWith('/uploads/') || req.path.startsWith('/profile-uploads/')) {
+    res.setHeader('Cache-Control', 'private, no-store');
+  }
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  const ws = requestOrigin(req).replace(/^http/, 'ws');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; img-src 'self' data: blob: https://*.giphy.com https://*.giphyusercontent.com; connect-src 'self' ws: wss: https://api.giphy.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    `default-src 'self'; img-src 'self' data: blob: https://*.giphy.com https://*.giphyusercontent.com; connect-src 'self' ${ws} https://api.giphy.com; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`
   );
   next();
 });
 app.get('/healthz', (req, res) => res.type('text').send('ok'));
 
+// The local container health probe above never needs a public Host header.
+app.use((req, res, next) => {
+  if (config.publicOrigin && requestOrigin(req) !== config.publicOrigin) {
+    return res.status(403).json({ error: 'Use the configured HTTPS address.' });
+  }
+  if (req.path.startsWith('/api/') && !['GET', 'HEAD'].includes(req.method) && !sameOrigin(req)) {
+    return res.status(403).json({ error: 'Origin not allowed' });
+  }
+  next();
+});
 app.use(express.json({ limit: '10kb' }));
 app.use(auth.attach);
 app.use((req, res, next) => {
@@ -91,18 +96,6 @@ app.use((req, res, next) => {
   if ((requestPath.startsWith('/api/') && !allowed.includes(requestPath)) || requestPath.startsWith('/uploads/') || requestPath.startsWith('/profile-uploads/')) {
     res.setHeader('Cache-Control', 'no-store');
     return res.status(503).json({ error: `Maintenance enabled by ${maintenance.by}`, maintenance });
-  }
-  next();
-});
-// Reject cross-origin writes, including requests from sibling subdomains.
-app.use((req, res, next) => {
-  if (!req.path.startsWith('/api/') || !['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return next();
-  if (req.get('sec-fetch-site') === 'cross-site') return res.status(403).json({ error: 'Origin not allowed' });
-  const origin = req.get('origin');
-  if (origin) {
-    let originHost = '';
-    try { originHost = new URL(origin).host.toLowerCase(); } catch { /* Malformed origin */ }
-    if (!originHost || originHost !== String(req.get('host') || '').toLowerCase()) return res.status(403).json({ error: 'Origin not allowed' });
   }
   next();
 });
@@ -194,10 +187,9 @@ app.post('/api/register', async (req, res) => {
     if (typeof username !== 'string' || !USERNAME_RE.test(username)) {
       return res.status(400).json({ error: 'Use 3–20 letters, digits, underscores, dots or hyphens for your username' });
     }
-    if (typeof password !== 'string' || password.length < config.minPasswordLength || Buffer.byteLength(password) > 72) {
+    if (!validPassword(password)) {
       return res.status(400).json({ error: `Passwords require at least ${config.minPasswordLength} characters and at most 72 bytes` });
     }
-    if (password === starterPassword) return res.status(400).json({ error: 'Choose a private password.' });
     if (config.inviteCode && invite !== config.inviteCode) {
       auth.limits.registerIp.hit(ip);
       return res.status(403).json({ error: 'Incorrect invite code' });
@@ -232,8 +224,8 @@ app.post('/api/login', async (req, res) => {
     if (auth.limits.loginIp.blocked(ip) || auth.limits.loginUser.blocked(uKey)) {
       return res.status(429).json({ error: 'Too many attempts. Try again in a few minutes.' });
     }
-    if (password === starterPassword && !localSetup(req)) {
-      return res.status(403).json({ error: 'Complete initial setup on localhost with no reverse proxy.' });
+    if (password === retiredPassword) {
+      return res.status(403).json({ error: 'This starter password has been retired. Ask the server operator to reset it.' });
     }
     const user = db.getUserByName(username.trim());
     const ok = await bcrypt.compare(password, user ? user.pass_hash : DUMMY_HASH);
@@ -241,7 +233,6 @@ app.post('/api/login', async (req, res) => {
     if (!user || !ok || !currentUser || currentUser.disabled_at || currentUser.pass_hash !== user.pass_hash) {
       auth.limits.loginIp.hit(ip);
       auth.limits.loginUser.hit(uKey);
-      console.warn(`Sign-in failed for IP ${ip}`);
       return res.status(401).json({ error: 'Invalid username or password' });
     }
     auth.limits.loginUser.clear(uKey); // Keep the shared IP limit after a successful login.
@@ -262,23 +253,25 @@ app.post('/api/logout', (req, res) => {
 app.get('/api/me', auth.requireUser, (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const maintenance = db.getMaintenance();
-  if (req.user.mustChangePassword) return res.json({ appName: config.appName, user: req.user, rooms: [], gifs: { enabled: false } });
+  if (req.user.mustChangePassword) return res.json({ appName: config.appName, minPasswordLength: config.minPasswordLength, user: req.user, rooms: [], gifs: { enabled: false } });
   const admin = isAdmin(req.user);
-  res.json({ appName: config.appName, user: { ...db.getProfile(req.user.id), mustChangePassword: req.user.mustChangePassword }, rooms: maintenance.enabled && !admin ? [] : admin ? db.getRooms() : db.getRoomsForUser(req.user.id), maintenance, gifs: !maintenance.enabled || admin ? gifs.getClientConfig() : { enabled: false }, maxUploadMb: config.maxUploadMb, maxProfileImageMb: config.maxProfileImageMb, isAdmin: admin });
+  res.json({ appName: config.appName, minPasswordLength: config.minPasswordLength, user: { ...db.getProfile(req.user.id), mustChangePassword: req.user.mustChangePassword }, rooms: maintenance.enabled && !admin ? [] : admin ? db.getRooms() : db.getRoomsForUser(req.user.id), maintenance, gifs: !maintenance.enabled || admin ? gifs.getClientConfig() : { enabled: false }, maxUploadMb: config.maxUploadMb, maxProfileImageMb: config.maxProfileImageMb, isAdmin: admin });
 });
 app.get('/api/gifs/config', auth.requireUser, (req, res) => {
   res.setHeader('Cache-Control', 'no-store'); res.json(gifs.getClientConfig());
 });
 
 app.post('/api/password/change', auth.requireUser, async (req, res) => {
+  if (auth.limits.passwordChange.blocked(req.user.id)) return res.status(429).json({ error: 'Too many changes. Try again later.' });
+  auth.limits.passwordChange.hit(req.user.id);
   const { currentPassword, newPassword } = req.body || {};
-  if (typeof currentPassword !== 'string' || Buffer.byteLength(currentPassword) > 72 || typeof newPassword !== 'string' || newPassword.length < config.minPasswordLength || Buffer.byteLength(newPassword) > 72) {
+  if (typeof currentPassword !== 'string' || Buffer.byteLength(currentPassword) > 72 || !validPassword(newPassword)) {
     return res.status(400).json({ error: `The new password must be at least ${config.minPasswordLength} characters and at most 72 bytes` });
   }
   try {
     const hash = db.getPasswordHash(req.user.id);
     if (!hash || !(await bcrypt.compare(currentPassword, hash))) return res.status(400).json({ error: 'Incorrect current password' });
-    if (newPassword === currentPassword || newPassword === starterPassword) {
+    if (newPassword === currentPassword) {
       return res.status(400).json({ error: 'Choose a different, private password.' });
     }
     const newHash = await bcrypt.hash(newPassword, 10);
@@ -383,6 +376,15 @@ function broadcastProfile(userId) {
   if (rooms.length) io.to(rooms.map((room) => `room:${room.slug}`)).emit('profile-updated', { profile });
 }
 
+// These uploads are buffered in memory. Bound the total across all accounts.
+let activeUploads = 0;
+function limitUploads(req, res, next) {
+  if (activeUploads >= 4) return res.status(503).json({ error: 'Uploads are busy. Try again shortly.' });
+  activeUploads++;
+  res.once('close', () => { activeUploads--; });
+  next();
+}
+
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: config.maxUploadMb * 1024 * 1024, files: 1, fields: 4, fieldSize: 10000 },
@@ -393,7 +395,9 @@ const profileUpload = multer({
   limits: { fileSize: config.maxProfileImageMb * 1024 * 1024, files: 1, fields: 3, fieldSize: 2000 },
 }).single('image');
 
-app.post('/api/profile', auth.requireUser, (req, res) => {
+app.post('/api/profile', auth.requireUser, limitUploads, (req, res) => {
+  if (auth.limits.profileEdit.blocked(req.user.id)) return res.status(429).json({ error: 'Too many profile changes. Try again later.' });
+  auth.limits.profileEdit.hit(req.user.id);
   profileUpload(req, res, async (err) => {
     let newName = null;
     let committed = false;
@@ -439,7 +443,7 @@ app.post('/api/profile', auth.requireUser, (req, res) => {
   });
 });
 
-app.post('/api/rooms/:slug/image', auth.requireUser, requireRoomAccess, (req, res) => {
+app.post('/api/rooms/:slug/image', auth.requireUser, requireRoomAccess, limitUploads, (req, res) => {
   const room = req.room;
   if (auth.limits.imageUpload.blocked(req.user.id)) return res.status(429).json({ error: 'Image upload limit reached. Try again later.' });
   auth.limits.imageUpload.hit(req.user.id);
@@ -597,8 +601,7 @@ app.get('/uploads/:name', auth.requireUser, (req, res) => {
   if (!/^[a-f0-9]{32}\.(jpg|png|gif|webp)$/.test(req.params.name)) return res.status(404).end();
   const linked = db.imageIsVisible(req.params.name, req.user.id, isAdmin(req.user));
   if (!linked) return res.status(404).end();
-  res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
-  res.sendFile(req.params.name, { root: db.uploadsDir }, (e) => {
+  res.sendFile(req.params.name, { root: db.uploadsDir, cacheControl: false, lastModified: false }, (e) => {
     if (e && !res.headersSent) res.status(404).end();
   });
 });
@@ -606,8 +609,7 @@ app.get('/uploads/:name', auth.requireUser, (req, res) => {
 app.get('/profile-uploads/:name', auth.requireUser, (req, res) => {
   if (!/^[a-f0-9]{32}\.(jpg|png|gif|webp)$/.test(req.params.name)) return res.status(404).end();
   if (!db.profileImageIsVisible(req.params.name, req.user.id, isAdmin(req.user))) return res.status(404).end();
-  res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
-  res.sendFile(req.params.name, { root: db.uploadsDir }, (e) => {
+  res.sendFile(req.params.name, { root: db.uploadsDir, cacheControl: false, lastModified: false }, (e) => {
     if (e && !res.headersSent) res.status(404).end();
   });
 });
@@ -731,6 +733,8 @@ app.post('/api/admin/users/:id/password/reset', auth.requireUser, requireAdmin, 
   const id = Number(req.params.id);
   const target = Number.isSafeInteger(id) && id > 0 ? db.getUserById(id) : null;
   if (!target) return res.status(404).json({ error: 'User not found' });
+  if (auth.limits.resetPassword.blocked(req.user.id)) return res.status(429).json({ error: 'Too many password resets. Try again later.' });
+  auth.limits.resetPassword.hit(req.user.id);
   const words = 'lake pine flower train moon star cloud sun book boat mint river fox ocean kite tree stone berry tea hill leaf blue green sky road path apple forest tower coral flame field'.split(' ');
   const temporaryPassword = `${words[crypto.randomInt(words.length)]}-${words[crypto.randomInt(words.length)]}-${words[crypto.randomInt(words.length)]}-${crypto.randomInt(100000, 1000000)}`;
   try {
@@ -799,7 +803,8 @@ app.delete('/api/admin/users/:id/rooms/:slug', auth.requireUser, requireAdmin, (
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
   if (err && err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid request' });
-  console.error(err);
+  if (err?.type === 'entity.too.large') return res.status(413).json({ error: 'Request too large' });
+  console.error('Request failed', err?.code || err?.name);
   res.status(500).json({ error: 'Server error' });
 });
 
@@ -914,10 +919,18 @@ io.on('connection', (socket) => {
   });
 });
 
+// Recheck idle connections too, including sessions revoked by the account CLI.
+setInterval(() => {
+  for (const socket of io.sockets.sockets.values()) {
+    if (!db.getSession(socket.data.hash)) socket.disconnect(true);
+  }
+}, 30000).unref();
+db.purgeExpiredSessions();
+setInterval(() => db.purgeExpiredSessions(), 3600000).unref();
+
 /* Startup and shutdown */
 server.listen(config.port, config.host, () => {
   console.log(`${config.appName} listening on http://${config.host}:${config.port}`);
-  console.log(`Data directory: ${config.dataDir} · channels: ${db.getRooms().map((r) => r.slug).join(', ')}`);
 });
 
 function shutdown() {

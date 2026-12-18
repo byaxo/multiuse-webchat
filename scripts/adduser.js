@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const { Writable } = require('node:stream');
 const readline = require('node:readline/promises');
 const bcrypt = require('bcryptjs');
+const config = require('../src/config');
 
 async function promptPassword() {
   if (!process.stdin.isTTY) return fs.readFileSync(0, 'utf8').replace(/\r?\n$/, '');
@@ -24,11 +25,14 @@ async function main() {
     throw new Error('Usage: npm run adduser -- USERNAME (3–20 letters, digits, underscores, dots or hyphens)');
   }
   const password = await promptPassword();
-  if (password.length < 8 || Buffer.byteLength(password) > 72 || /[\r\n]/.test(password) || password === 'ChangeMe-Now!') {
-    throw new Error('Choose a private password of at least 8 characters and at most 72 bytes.');
+  if ([...password].length < config.minPasswordLength || Buffer.byteLength(password) > 72 || /[\r\n]/.test(password) || password === 'ChangeMe-Now!') {
+    throw new Error('Choose a private password of at least 15 characters and at most 72 bytes.');
   }
   const db = require('../src/db');
   try {
+    db.initializeAdmin(require('../src/admins').initialAdmin, () => {
+      throw new Error('Initialize this installation with scripts/setup.js first.');
+    });
     const hash = bcrypt.hashSync(password, 10);
     const existing = db.getUserByName(username);
     if (existing) {

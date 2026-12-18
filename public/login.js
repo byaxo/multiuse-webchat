@@ -11,6 +11,7 @@
     document.querySelectorAll('.tab').forEach((t) => t.setAttribute('aria-selected', String(t.dataset.mode === mode)));
     submit.textContent = mode === 'login' ? 'Sign in' : 'Create account';
     password.autocomplete = mode === 'login' ? 'current-password' : 'new-password';
+    password.placeholder = mode === 'register' ? `At least ${cfg.minPasswordLength} characters` : '';
     inviteWrap.hidden = !(mode === 'register' && cfg.needsInvite);
     errorEl.hidden = true;
   }

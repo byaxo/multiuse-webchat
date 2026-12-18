@@ -105,6 +105,9 @@ const limits = {
   loginIp: makeLimiter(10, 15 * MIN),    // Failed logins per IP
   loginUser: makeLimiter(15, 15 * MIN),  // Failed logins per account
   registerIp: makeLimiter(5, 60 * MIN),  // Registrations and failed invite codes per IP
+  passwordChange: makeLimiter(8, 15 * MIN),
+  profileEdit: makeLimiter(12, MIN),
+  resetPassword: makeLimiter(10, 15 * MIN),
   imageUpload: makeLimiter(20, 60 * MIN), // Uploads per user
   messageUser: makeLimiter(15, 10 * 1000), // Shared across connections
   reactionUser: makeLimiter(40, 10 * 1000),
@@ -112,7 +115,7 @@ const limits = {
 
 // Use a custom header only when a trusted proxy overwrites it.
 function clientIp(req) {
-  if (config.clientIpHeader) {
+  if (config.trustProxy && config.clientIpHeader) {
     const v = req.headers[config.clientIpHeader];
     if (typeof v === 'string' && v.trim()) return v.split(',')[0].trim().slice(0, 64);
   }
