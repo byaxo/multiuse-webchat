@@ -18,42 +18,76 @@
 
 The conversation in the screenshot is an example. A fresh install starts with one admin account and four empty channels.
 
-### Run it locally
+### Install with Docker Compose
 
-Download or clone the repository and open a terminal in the project folder. Pick one way to start the server.
+These steps cover a **new installation from the main branch** on Linux, including a Raspberry Pi with a 64-bit OS. Use a current Docker Engine (28 or newer), Compose v2 and a regular user with Docker access. For an existing installation, read [Upgrading](SECURITY.md#upgrading) first. The original v1.0.0 tag used different defaults.
 
-**Docker Compose**
+**1. Get the code.** If you already have the project, open the folder that contains `compose.yaml`. Otherwise, clone it with a GitHub account that has access.
 
 ```sh
-docker compose up -d --build
+git clone https://github.com/byaxo/multiuse-webchat.git
+cd multiuse-webchat
 ```
 
-**Node.js** (22.9 or later in the 22.x series, or 24.x, with npm)
+**2. Prepare storage.** Run the following in the project folder. Use a new directory for the chat. The commands create private storage and show your numeric user and group IDs.
+
+```sh
+umask 077
+cp .env.example .env
+mkdir -p data
+chmod 700 data
+id -u
+id -g
+```
+
+Edit `.env`. Set `CHAT_UID` to the result of `id -u` and `CHAT_GID` to the result of `id -g`. Both must be nonzero. The container runs as this user and needs write access to `data/`. Keep `ALLOW_REGISTER=false`. If you want different starting channels or a different admin name, edit `rooms.json` and `admins.json` now.
+
+**3. Build the image and create the administrator.**
+
+```sh
+docker compose config --quiet
+docker compose build
+docker compose run --rm --no-deps chat node scripts/setup.js
+```
+
+Run the setup command in a private terminal. It displays the username (`admin` by default) and a unique temporary password **once**. Copy it to a password manager. Running setup again leaves existing accounts untouched. If you lose the password, see [account recovery](SECURITY.md#account-recovery).
+
+**4. Start the chat and check its status.**
+
+```sh
+docker compose up -d --wait
+docker compose ps
+curl -fsS http://127.0.0.1:3000/healthz
+```
+
+Expect `healthy` in the status and `ok` from the last command. If you changed `PORT`, use that port instead. If startup fails, check `docker compose logs --tail=50 chat` and confirm that the owner of `data/` matches the IDs in `.env`. Never make this directory world-writable.
+
+**5. Sign in privately.** Open [the local chat](http://127.0.0.1:3000) on the Docker host. For a remote server, run the following on your own computer, replacing `user@server` with your SSH login. Keep the terminal open and visit [the forwarded port](http://127.0.0.1:3300).
+
+```sh
+ssh -N -L 3300:127.0.0.1:3000 user@server
+```
+
+Enter the temporary password, then enter it again and choose a new one. New passwords need at least 15 characters and must fit in 72 UTF-8 bytes. Accented letters and emoji can take several bytes.
+
+**6. Choose who can join.** Keep the port local. Before sharing the chat over the internet, configure [HTTPS and a reverse proxy](SECURITY.md#https). For one trusted proxy on the same host, set `TRUST_PROXY=1` and `PUBLIC_ORIGIN=https://chat.example.com` with your real domain and no trailing slash. Apply changes with `docker compose up -d --build --wait`.
+
+### Run directly with Node.js
+
+With Node.js 22.9+ in the 22.x series or Node.js 24 and npm, start in a fresh project folder and run the commands below as a regular user. Use the same first sign-in steps. Pick one runtime per data directory.
 
 ```sh
 npm ci
+npm run setup
 npm start
 ```
 
-Open [http://127.0.0.1:3000](http://127.0.0.1:3000) on the same machine. Both options keep the port local by default.
-
-### First sign-in
-
-| Username | Temporary password |
-| --- | --- |
-| `admin` | `ChangeMe-Now!` |
-
-> [!WARNING]
-> This password is public. Change it locally **before sharing the link**. If you’re setting up a remote server, use an [SSH tunnel](SECURITY.md#first-start) or set a private `BOOTSTRAP_PASSWORD` in `.env` **before the first start**. Use HTTPS for remote access.
-
-Sign in, enter the temporary password again and choose a new one to unlock the chat. The server creates this account only when the user list is empty. Changing `BOOTSTRAP_PASSWORD` later won’t reset it. If you set an override, remove it after changing the password and recreate the container or restart Node.js.
-
 ### Invite your group
 
-Registration is open by default. For a private group, set `INVITE_CODE` to a shared code or set `ALLOW_REGISTER=false` before you share the link. If you turn registration off, you can add people from the terminal after the first start.
+Registration is closed by default. To require a shared invitation code, set `ALLOW_REGISTER=true` and choose a long, random value for `INVITE_CODE`, then recreate the container. Leaving the code empty with registration enabled allows anyone who can reach the site to register. To keep registration closed, add each account from the terminal.
 
 ```sh
-docker compose exec --user node chat node scripts/adduser.js sam
+docker compose exec chat node scripts/adduser.js sam
 ```
 
 With Node.js, run `npm run adduser -- sam`. Replace `sam` with the username and enter the password when prompted. **If the account exists, this changes its password and revokes its sessions.** Restart the service to close any live connections.
@@ -69,15 +103,16 @@ New members start in **General**. Open **Admin → Members and channel access** 
 
 ### Settings
 
-Copy [`.env.example`](.env.example) to `.env` and keep it out of Git. After editing it, run `docker compose up -d --build` or restart Node.js.
+The [example configuration](.env.example) lists the available settings. Keep `.env` out of Git. After editing it, run `docker compose up -d --build` or restart Node.js.
 
 | Setting | Default | What it controls |
 | --- | --- | --- |
 | `APP_NAME` | `multiuse-webchat` | Name on the sign-in page, in the sidebar and in the browser tab |
 | `PORT` | `3000` | Port on the host |
-| `ALLOW_REGISTER` | `true` | Whether visitors can create accounts |
+| `ALLOW_REGISTER` | `false` | Whether visitors can create accounts |
 | `INVITE_CODE` | Empty | Reusable registration code |
-| `BOOTSTRAP_PASSWORD` | `ChangeMe-Now!` | Initial admin password on a fresh install |
+| `CHAT_UID` / `CHAT_GID` | `1000` / `1000` | Non-root Linux user and group that own the data directory |
+| `PUBLIC_ORIGIN` | Unset | Exact HTTPS site address when using a reverse proxy |
 | `MAX_UPLOAD_MB` | `10` | Size limit per chat image, in MB |
 | `MAX_PROFILE_IMAGE_MB` | `5` | Size limit per avatar, in MB |
 | `GIPHY_API_KEY` | Empty | Optional [GIPHY browser key](https://developers.giphy.com/docs/api/) visible to signed-in users |
@@ -107,42 +142,76 @@ Run `npm ci` and `npm test` to test with temporary databases. To check desktop a
 
 La conversación de la captura es ficticia. Al instalar el chat tendrás una cuenta de administrador y cuatro canales vacíos.
 
-### Cómo ponerlo en marcha
+### Instalación con Docker Compose
 
-Descarga o clona el repositorio y abre una terminal en la carpeta del proyecto. Elige una de estas dos opciones.
+Estos pasos son para una **instalación nueva desde la rama principal** en Linux, incluida una Raspberry Pi con sistema de 64 bits. Necesitas Docker Engine 28 o posterior, Compose v2 y una cuenta sin privilegios de administrador que pueda usar Docker. Si ya tienes datos, consulta primero la [guía de actualización](SECURITY.md#upgrading). La etiqueta original v1.0.0 tiene otros valores por defecto.
 
-**Docker Compose**
+**1. Descarga el proyecto.** Si ya tienes el código, abre una terminal en la carpeta donde está `compose.yaml`. Si lo vas a clonar, usa una cuenta de GitHub con acceso al repositorio.
 
 ```sh
-docker compose up -d --build
+git clone https://github.com/byaxo/multiuse-webchat.git
+cd multiuse-webchat
 ```
 
-**Node.js** (22.x a partir de la versión 22.9 o 24.x, con npm)
+**2. Prepara la carpeta de datos.** Ejecuta estos comandos en la carpeta del proyecto. Crean un directorio privado y muestran los identificadores numéricos de tu usuario y tu grupo.
+
+```sh
+umask 077
+cp .env.example .env
+mkdir -p data
+chmod 700 data
+id -u
+id -g
+```
+
+Edita `.env`. Pon el resultado de `id -u` en `CHAT_UID` y el de `id -g` en `CHAT_GID`. Ambos deben ser distintos de cero. El contenedor se ejecutará con esos permisos y necesita poder escribir en `data/`. Deja `ALLOW_REGISTER=false`. Si quieres cambiar los canales iniciales o el nombre del administrador, edita ahora `rooms.json` y `admins.json`.
+
+**3. Construye la imagen y crea el administrador.**
+
+```sh
+docker compose config --quiet
+docker compose build
+docker compose run --rm --no-deps chat node scripts/setup.js
+```
+
+Ejecuta la preparación en una terminal privada. Verás el usuario (`admin` por defecto) y una contraseña temporal aleatoria que se muestra **una sola vez**. Guárdala en un gestor de contraseñas. Si repites el comando, se respetan las cuentas existentes. Si la pierdes, consulta cómo [recuperar la cuenta](SECURITY.md#account-recovery).
+
+**4. Arranca el chat y comprueba su estado.**
+
+```sh
+docker compose up -d --wait
+docker compose ps
+curl -fsS http://127.0.0.1:3000/healthz
+```
+
+El estado debería indicar `healthy` y el último comando debería devolver `ok`. Si has cambiado `PORT`, usa ese puerto. Si no arranca, consulta `docker compose logs --tail=50 chat` y comprueba que el propietario de `data/` coincida con los identificadores de `.env`. Evita dar permisos de escritura a todo el mundo.
+
+**5. Inicia sesión en privado.** Abre [el chat local](http://127.0.0.1:3000) en el equipo donde se ejecuta Docker. Si lo has instalado en un servidor remoto, ejecuta el siguiente comando en tu ordenador. Sustituye `user@server` por tu usuario y servidor SSH. Deja la terminal abierta y entra por [el puerto del túnel](http://127.0.0.1:3300).
+
+```sh
+ssh -N -L 3300:127.0.0.1:3000 user@server
+```
+
+Inicia sesión con la contraseña temporal. Vuelve a escribirla y elige una nueva de al menos 15 caracteres y un máximo de 72 bytes en UTF-8. Las letras con tilde y los emojis pueden ocupar varios bytes.
+
+**6. Decide quién puede entrar.** Mantén el puerto limitado al equipo local. Antes de compartir el chat por internet, configura [HTTPS y el proxy inverso](SECURITY.md#https). Si hay un único proxy de confianza en el mismo equipo, usa `TRUST_PROXY=1` y `PUBLIC_ORIGIN=https://chat.example.com` con tu dominio real, sin barra al final. Aplica los cambios con `docker compose up -d --build --wait`.
+
+### Instalación directa con Node.js
+
+Con Node.js 22.x a partir de la versión 22.9 o Node.js 24 y npm, ejecuta estos comandos en una copia nueva del proyecto con un usuario sin privilegios de administrador. Sigue los mismos pasos para iniciar sesión. Usa un único proceso por carpeta de datos.
 
 ```sh
 npm ci
+npm run setup
 npm start
 ```
 
-Abre [http://127.0.0.1:3000](http://127.0.0.1:3000) en el mismo equipo. Por defecto, solo se puede acceder al chat desde ese equipo.
-
-### Primer inicio de sesión
-
-| Usuario | Contraseña temporal |
-| --- | --- |
-| `admin` | `ChangeMe-Now!` |
-
-> [!WARNING]
-> Esta contraseña es pública. Cámbiala desde el propio equipo **antes de compartir el enlace**. Si vas a instalar el chat en un servidor remoto, usa un [túnel SSH](SECURITY.md#first-start) o define una contraseña privada en `BOOTSTRAP_PASSWORD` dentro de `.env` **antes del primer arranque**. Usa HTTPS para el acceso remoto.
-
-Inicia sesión, vuelve a escribir la contraseña temporal y elige una nueva para entrar en el chat. El servidor solo crea la cuenta inicial si aún no hay usuarios. Cambiar `BOOTSTRAP_PASSWORD` más adelante no restablece la contraseña. Si has usado esa variable, quítala tras cambiar la contraseña y vuelve a crear el contenedor o reinicia Node.js.
-
 ### Cómo invitar a tu grupo
 
-El registro está abierto por defecto. Si el grupo es privado, configura un código compartido en `INVITE_CODE` o desactiva el registro con `ALLOW_REGISTER=false` antes de pasar el enlace. Si desactivas el registro, puedes crear cuentas desde la terminal una vez que hayas arrancado el servidor por primera vez.
+El registro está cerrado por defecto. Si prefieres usar invitaciones, configura `ALLOW_REGISTER=true`, asigna un código largo y aleatorio a `INVITE_CODE` y vuelve a crear el contenedor. Si activas el registro y dejas el código vacío, cualquiera que pueda abrir la web podrá registrarse. Para mantenerlo cerrado, crea las cuentas desde la terminal.
 
 ```sh
-docker compose exec --user node chat node scripts/adduser.js sam
+docker compose exec chat node scripts/adduser.js sam
 ```
 
 Con Node.js, ejecuta `npm run adduser -- sam`. Sustituye `sam` por el nombre de usuario y escribe la contraseña cuando te la pida. **Si la cuenta ya existe, el comando cambia la contraseña y revoca las sesiones.** Reinicia el servicio para cerrar las conexiones que sigan abiertas.
@@ -158,15 +227,16 @@ Al registrarse, cada persona entra en **General**. En **Admin → Members and ch
 
 ### Configuración
 
-Guarda una copia de [`.env.example`](.env.example) como `.env` y déjala fuera de Git. Después de editarla, ejecuta `docker compose up -d --build` o reinicia Node.js.
+El [archivo de ejemplo](.env.example) recoge los ajustes disponibles. Mantén `.env` fuera de Git. Después de editarlo, ejecuta `docker compose up -d --build` o reinicia Node.js.
 
 | Variable | Valor por defecto | Para qué sirve |
 | --- | --- | --- |
 | `APP_NAME` | `multiuse-webchat` | Nombre que aparece al iniciar sesión, en la barra lateral y en la pestaña del navegador |
 | `PORT` | `3000` | Puerto del equipo anfitrión |
-| `ALLOW_REGISTER` | `true` | Permite que los visitantes creen cuentas |
+| `ALLOW_REGISTER` | `false` | Permite que los visitantes creen cuentas |
 | `INVITE_CODE` | Vacío | Código reutilizable para registrarse |
-| `BOOTSTRAP_PASSWORD` | `ChangeMe-Now!` | Contraseña inicial del administrador en una instalación nueva |
+| `CHAT_UID` / `CHAT_GID` | `1000` / `1000` | Usuario y grupo de Linux propietarios de los datos, sin privilegios de root |
+| `PUBLIC_ORIGIN` | Vacío | Dirección HTTPS exacta de la web si usas un proxy inverso |
 | `MAX_UPLOAD_MB` | `10` | Tamaño máximo de cada imagen del chat, en MB |
 | `MAX_PROFILE_IMAGE_MB` | `5` | Tamaño máximo de cada avatar, en MB |
 | `GIPHY_API_KEY` | Vacío | [Clave de GIPHY para el navegador](https://developers.giphy.com/docs/api/), opcional y visible para quienes hayan iniciado sesión |
@@ -196,42 +266,76 @@ Ejecuta `npm ci` y `npm test` para hacer las pruebas con bases de datos temporal
 
 La conversa de la captura és un exemple. Quan instal·lis el xat, hi trobaràs un compte d’administrador i quatre canals buits.
 
-### Com posar-lo en marxa
+### Instal·lació amb Docker Compose
 
-Descarrega o clona el repositori i obre un terminal a la carpeta del projecte. Tria una de les dues opcions.
+Aquests passos són per a una **instal·lació nova des de la branca principal** en Linux, també en una Raspberry Pi amb sistema de 64 bits. Necessites Docker Engine 28 o posterior, Compose v2 i un compte sense privilegis d’administrador que pugui fer servir Docker. Si ja tens dades, consulta primer la [guia d’actualització](SECURITY.md#upgrading). L’etiqueta original v1.0.0 té uns altres valors per defecte.
 
-**Docker Compose**
+**1. Descarrega el projecte.** Si ja tens el codi, obre un terminal a la carpeta on hi ha `compose.yaml`. Si el vols clonar, fes servir un compte de GitHub amb accés al repositori.
 
 ```sh
-docker compose up -d --build
+git clone https://github.com/byaxo/multiuse-webchat.git
+cd multiuse-webchat
 ```
 
-**Node.js** (22.x a partir de la versió 22.9 o 24.x, amb npm)
+**2. Prepara la carpeta de dades.** Executa aquestes ordres a la carpeta del projecte. Creen un directori privat i mostren els identificadors numèrics del teu usuari i del teu grup.
+
+```sh
+umask 077
+cp .env.example .env
+mkdir -p data
+chmod 700 data
+id -u
+id -g
+```
+
+Edita `.env`. Posa el resultat d’`id -u` a `CHAT_UID` i el d’`id -g` a `CHAT_GID`. Cap dels dos pot ser zero. El contenidor s’executarà amb aquests permisos i ha de poder escriure a `data/`. Deixa `ALLOW_REGISTER=false`. Si vols canviar els canals inicials o el nom de l’administrador, edita ara `rooms.json` i `admins.json`.
+
+**3. Construeix la imatge i crea l’administrador.**
+
+```sh
+docker compose config --quiet
+docker compose build
+docker compose run --rm --no-deps chat node scripts/setup.js
+```
+
+Fes la preparació en un terminal privat. Hi veuràs el nom d’usuari (`admin` per defecte) i una contrasenya temporal aleatòria que es mostra **una sola vegada**. Desa-la en un gestor de contrasenyes. Si repeteixes l’ordre, es respecten els comptes existents. Si la perds, consulta com pots [recuperar el compte](SECURITY.md#account-recovery).
+
+**4. Engega el xat i comprova’n l’estat.**
+
+```sh
+docker compose up -d --wait
+docker compose ps
+curl -fsS http://127.0.0.1:3000/healthz
+```
+
+L’estat hauria d’indicar `healthy` i l’última ordre hauria de retornar `ok`. Si has canviat `PORT`, fes servir el port que hagis triat. Si no arrenca, consulta `docker compose logs --tail=50 chat` i comprova que el propietari de `data/` coincideixi amb els identificadors de `.env`. Evita donar permisos d’escriptura a tothom.
+
+**5. Inicia la sessió en privat.** Obre [el xat local](http://127.0.0.1:3000) a l’equip on s’executa Docker. Si l’has instal·lat en un servidor remot, executa l’ordre següent al teu ordinador. Substitueix `user@server` pel teu usuari i servidor SSH. Deixa el terminal obert i entra pel [port del túnel](http://127.0.0.1:3300).
+
+```sh
+ssh -N -L 3300:127.0.0.1:3000 user@server
+```
+
+Inicia la sessió amb la contrasenya temporal. Torna a escriure-la i tria’n una de nova d’almenys 15 caràcters i un màxim de 72 bytes en UTF-8. Les lletres accentuades i els emojis poden ocupar diversos bytes.
+
+**6. Decideix qui hi pot entrar.** Mantén el port restringit a l’equip local. Abans de compartir el xat per internet, configura [HTTPS i el servidor intermediari invers](SECURITY.md#https). Si només tens un intermediari de confiança al mateix equip, fes servir `TRUST_PROXY=1` i `PUBLIC_ORIGIN=https://chat.example.com` amb el teu domini real, sense barra al final. Aplica els canvis amb `docker compose up -d --build --wait`.
+
+### Instal·lació directa amb Node.js
+
+Amb Node.js 22.x a partir de la versió 22.9 o Node.js 24 i npm, executa aquestes ordres en una còpia nova del projecte amb un usuari sense privilegis d’administrador. Segueix els mateixos passos per iniciar la sessió. Fes servir un sol procés per carpeta de dades.
 
 ```sh
 npm ci
+npm run setup
 npm start
 ```
 
-Obre [http://127.0.0.1:3000](http://127.0.0.1:3000) al mateix ordinador. Per defecte, només es pot accedir al xat des d’aquest equip.
-
-### Primer inici de sessió
-
-| Nom d’usuari | Contrasenya temporal |
-| --- | --- |
-| `admin` | `ChangeMe-Now!` |
-
-> [!WARNING]
-> Aquesta contrasenya és pública. Canvia-la des del mateix ordinador **abans de compartir l’enllaç**. Si instal·les el xat en un servidor remot, fes servir un [túnel SSH](SECURITY.md#first-start) o defineix una contrasenya privada amb la variable `BOOTSTRAP_PASSWORD` del fitxer `.env` **abans de la primera arrencada**. Fes servir HTTPS per a l’accés remot.
-
-Inicia la sessió, torna a escriure la contrasenya temporal i tria’n una de nova per entrar al xat. El servidor només crea el compte inicial si encara no hi ha usuaris. Canviar `BOOTSTRAP_PASSWORD` més endavant no restableix la contrasenya. Si has fet servir aquesta variable, treu-la un cop hagis canviat la contrasenya i torna a crear el contenidor o reinicia Node.js.
-
 ### Com convidar el teu grup
 
-El registre és obert per defecte. Si el grup és privat, configura un codi compartit a `INVITE_CODE` o desactiva el registre amb `ALLOW_REGISTER=false` abans de passar l’enllaç. Si desactives el registre, pots crear comptes des del terminal un cop hagis engegat el servidor per primera vegada.
+El registre és tancat per defecte. Si prefereixes fer servir invitacions, configura `ALLOW_REGISTER=true`, assigna un codi llarg i aleatori a `INVITE_CODE` i torna a crear el contenidor. Si actives el registre i deixes el codi buit, tothom qui pugui obrir el web es podrà registrar. Per mantenir-lo tancat, crea els comptes des del terminal.
 
 ```sh
-docker compose exec --user node chat node scripts/adduser.js sam
+docker compose exec chat node scripts/adduser.js sam
 ```
 
 Amb Node.js, executa `npm run adduser -- sam`. Substitueix `sam` pel nom d’usuari i escriu la contrasenya quan te la demani. **Si el compte ja existeix, l’ordre canvia la contrasenya i revoca les sessions.** Reinicia el servei per tancar les connexions que quedin obertes.
@@ -247,15 +351,16 @@ Quan algú es registra, entra a **General**. Des d’**Admin → Members and cha
 
 ### Configuració
 
-Fes una còpia de [`.env.example`](.env.example) amb el nom `.env` i deixa-la fora de Git. Després d’editar-la, executa `docker compose up -d --build` o reinicia Node.js.
+El [fitxer d’exemple](.env.example) recull els paràmetres disponibles. Mantén `.env` fora de Git. Després d’editar-lo, executa `docker compose up -d --build` o reinicia Node.js.
 
 | Variable | Valor per defecte | Per a què serveix |
 | --- | --- | --- |
 | `APP_NAME` | `multiuse-webchat` | Nom que es mostra en iniciar la sessió, a la barra lateral i a la pestanya del navegador |
 | `PORT` | `3000` | Port de l’equip amfitrió |
-| `ALLOW_REGISTER` | `true` | Permet que els visitants creïn comptes |
+| `ALLOW_REGISTER` | `false` | Permet que els visitants creïn comptes |
 | `INVITE_CODE` | Buit | Codi reutilitzable per registrar-se |
-| `BOOTSTRAP_PASSWORD` | `ChangeMe-Now!` | Contrasenya inicial de l’administrador en una instal·lació nova |
+| `CHAT_UID` / `CHAT_GID` | `1000` / `1000` | Usuari i grup de Linux propietaris de les dades, sense privilegis de root |
+| `PUBLIC_ORIGIN` | Buit | Adreça HTTPS exacta del web si fas servir un servidor intermediari invers |
 | `MAX_UPLOAD_MB` | `10` | Mida màxima de cada imatge del xat, en MB |
 | `MAX_PROFILE_IMAGE_MB` | `5` | Mida màxima de cada avatar, en MB |
 | `GIPHY_API_KEY` | Buit | [Clau de GIPHY per al navegador](https://developers.giphy.com/docs/api/), opcional i visible per a qui hagi iniciat la sessió |

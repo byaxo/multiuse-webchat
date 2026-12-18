@@ -1,29 +1,81 @@
 # Security and deployment
 
-## First start
+This guide applies to the main branch after v1.0.0. Follow the [installation guide](README.md) for a new community. Keep the application private until the first administrator has changed the temporary password.
 
-Start on a trusted machine. The documented administrator password is intentionally public for local setup. Replace it before exposing any port or connecting a reverse proxy. On a shared machine, use a unique `BOOTSTRAP_PASSWORD` from the start. A private override also requires a password change at first sign-in.
+## What the defaults protect
 
-The default Node listener and published Compose port are restricted to loopback. Keep that boundary in place. Host and forwarding header checks on the starter password are additional precautions. They cannot authenticate the origin of a connection.
+- **Access.** Registration is off. Only an explicit `ALLOW_REGISTER=true` enables it. A nonempty `INVITE_CODE` then requires a shared, reusable code. Rotate it when membership changes. Set `ALLOW_REGISTER=false` again when sign-ups end.
+- **First account.** The one-off setup command generates a random temporary password and prints it once. Run it in a private terminal without session recording. Only the bcrypt hash goes into SQLite. A new server without an initialized administrator or a private bootstrap override stops before listening. Repeating setup does not reset a password. Compose does not forward `BOOTSTRAP_PASSWORD`. For unattended native installations only, a private override still works on an empty database. Remove it immediately afterwards.
+- **Credentials.** The app requires 15 characters for new passwords and limits them to 72 UTF-8 bytes. Existing private passwords continue to work. A change replaces previous sessions. An administrator reset forces another password change before any channel access. The old public starter password is retired. See [account recovery](#account-recovery).
+- **Sessions.** Browsers receive a random HttpOnly, SameSite=Lax cookie. SQLite stores its SHA-256 digest. The Secure attribute depends on the HTTPS connection reported by the trusted proxy. The inactivity window is 30 days, refreshed at most daily on HTTP requests. The server rechecks idle sockets every 30 seconds. Limits on sign-in attempts, registration, password changes, resets, profiles, chat messages and uploads live in memory and reset on restart.
+- **Permissions.** Use sign-in names in `admins.json`. Verify each identity before granting administrator rights and keep at least one active administrator. Changes take effect on restart. Admins can read all active channels, manage access and reset other accounts. Anyone added to a channel can read earlier messages. Removing access cannot recall previous downloads or screenshots.
+- **Container.** The service runs as a non-root user with all Linux capabilities dropped, privilege escalation disabled, a read-only application filesystem and a temporary directory in memory. The Compose limits are 512 MB of RAM and 128 processes. Logs rotate. The persistent data directory remains writable. Keep at least one working backup before changing permissions.
+- **Media.** Authenticated image requests check access. Responses for private media and the API request no browser caching. Only JPEG, PNG, GIF and WebP signatures are accepted. Four uploads can be buffered at once. Set the chat image limit between 1 and 25 MB and the avatar limit between 1 and 10 MB. File checks do not remove photo metadata. GIF search is optional. Signed-in browsers can see the GIPHY key and send searches to GIPHY. Use a dedicated browser key or leave it empty.
 
-For a remote host, you can keep the port private and use an SSH tunnel from your workstation.
+## HTTPS
 
-```sh
-ssh -N -L 3300:127.0.0.1:3000 user@your-server
+Keep the published port on `127.0.0.1`. Use a current Docker Engine. [Docker documents a localhost publishing caveat on versions before 28](https://docs.docker.com/engine/network/port-publishing/). Do not expose port 3000 or the Docker socket to the internet.
+
+For a **single HTTPS reverse proxy on the same host**, obtain a trusted TLS certificate, redirect HTTP to HTTPS at the proxy and set these two variables in `.env`. Replace the sample host everywhere with your own hostname.
+
+```dotenv
+PUBLIC_ORIGIN=https://chat.example.com
+TRUST_PROXY=1
 ```
 
-Visit [http://127.0.0.1:3300](http://127.0.0.1:3300) locally. If setup has already run, changing the bootstrap variable will not reset any account. To recover the initial admin account, use the local account command described in the README and restart the service.
+The origin includes the scheme and any nonstandard port. Omit the path and trailing slash. The app checks the host and protocol on web requests and live connections. Local health checks remain available at `/healthz`. To return to direct loopback access, clear `PUBLIC_ORIGIN`, set `TRUST_PROXY=false` and recreate the container.
 
-## Deployment checklist
+The following Nginx fragment assumes a working TLS virtual host on port 443. Put the `map` in the `http` context and the `location` inside the matching HTTPS `server` block. The example uses a fixed public hostname. Reject unknown hosts at the edge.
 
-- Keep `data/`, `.env`, logs, private keys, backups and local account lists out of public repositories. Never commit your customized administrator list to a public fork.
-- Restrict registration with `INVITE_CODE` or `ALLOW_REGISTER=false` for a closed group. The shared invite code is reusable.
-- Use HTTPS and a trusted reverse proxy for remote users. Keep the application port private. Forward WebSocket upgrades and preserve the original host. Overwrite incoming forwarding headers at the trusted boundary. Set `TRUST_PROXY=1` only if every request passes through exactly one trusted proxy. Check the [Express proxy guide](https://expressjs.com/en/guide/behind-proxies/) for other setups.
-- Check that the session cookie has the Secure flag on HTTPS. Disable proxy caching for authenticated routes and uploaded media.
-- Do not expose the Docker daemon. Limit access to the data directory and use a disk encryption and backup policy appropriate for your group. SQLite and uploaded media are stored on disk without application-level encryption. The server can read messages.
-- Use a dedicated browser key for GIF search. Treat it as visible to signed-in members. Leave the key empty to avoid using the external GIF service.
-- Keep dependencies current and test upgrades on a separate copy. Rate limits are held in memory and reset on process restart.
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
 
-## Reporting an issue
+# Inside the HTTPS server block for chat.example.com
+location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host chat.example.com;
+    proxy_set_header X-Forwarded-Host chat.example.com;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_read_timeout 90s;
+    proxy_cache off;
+    client_max_body_size 12m;
+}
+```
 
-Use the repository's private vulnerability reporting option if enabled. Otherwise contact the repository owner privately. Include the affected version, expected behavior and a minimal example using fictional data. Keep passwords, session cookies, API keys, private messages and database files out of public issues.
+Size the proxy request limit slightly above the largest permitted upload. Run `nginx -t` before reloading Nginx. Apply the app settings with `docker compose up -d --build --wait`. Check sign-in, a live message and the Secure cookie flag via the public HTTPS address. Do not copy the cookie value into logs or bug reports.
+
+For a proxy on a different machine, connect through a private network or an authenticated tunnel to the loopback port. A container has its own loopback interface. With a CDN, VPS or multiple proxies, confirm the actual trusted path and how each hop overwrites forwarded headers before choosing a hop count. Avoid alternate, shorter routes to the application. Never trust arbitrary client-supplied IP headers. Leave `CLIENT_IP_HEADER` unset unless the last trusted hop replaces that exact header. Disable caching for the chat, API, Socket.IO and uploads at every layer. See [Express proxy settings](https://expressjs.com/en/guide/behind-proxies.html) and [Nginx WebSocket forwarding](https://nginx.org/en/docs/http/websocket.html).
+
+## Account recovery
+
+If another administrator is available, use **Admin → Members and channel access → Reset password** and deliver the temporary password privately. Otherwise use a trusted terminal on the server. Confirm the exact sign-in name first. The command creates a new account if you mistype a name that is available.
+
+```sh
+docker compose exec chat node scripts/adduser.js admin
+docker compose restart chat
+```
+
+For a stopped service with an existing database, run `docker compose run --rm --no-deps chat node scripts/adduser.js admin` and then start the service. With native Node.js, use `npm run adduser -- admin` and restart Node.js. The command prompts for a private password, updates its hash and revokes existing sessions. Do not put passwords in shell arguments.
+
+## Upgrading
+
+1. Record your current commit, image, port, account list and private configuration. Stop the old service. Copy **all** of `data/`, including any SQLite sidecar files and uploads, together with `.env`, `rooms.json` and `admins.json` to a protected location outside the repository. Verify that a separate copy can be restored.
+2. Keep the same data directory and administrator identities. Review the new `.env.example` and merge your own settings without overwriting them. Remove the old bootstrap variable, set `ALLOW_REGISTER=false` explicitly for a closed group and confirm the proxy settings. A previous explicit `true` still enables registration.
+3. Check `ls -ldn data data/uploads` and `ls -ln data/chat.db`. Set `CHAT_UID` and `CHAT_GID` to a non-root owner with read and write access to the data. The entrypoint no longer changes ownership. For Dockge, prepare the directory next to the stack's Compose file, check the resolved bind mount and use the same IDs in the stack settings. Resolve any mismatched ownership on the host before startup. Do not use blanket world-write permissions.
+4. Use `docker compose config --quiet`, then `docker compose up -d --build --wait`. Skip the first-run setup command on existing installs. Recover an unchanged public starter password from the server terminal. Existing private passwords and explicit channel grants are retained. For very old databases that predate channel permissions, only General is assigned automatically. Review membership before opening access.
+5. Check `/healthz`, history, uploads and channel access with a regular account. To roll back, stop the new service and restore the old code, configuration and complete matching data snapshot together. Keep the failed copy separate until recovery is confirmed.
+
+## Limits and reporting
+
+Messages are readable by the host operator. SQLite, uploaded media and backups need filesystem protection and disk encryption where appropriate. This app does not provide end-to-end encryption, MFA, antivirus scanning or coordinated limits across replicas. Use a single instance per data directory. Keep backups encrypted and practice restoring them. Keep custom account lists, keys, logs and private settings out of commits. Use `npm audit --omit=dev` during maintenance and keep the base image up to date.
+
+For review criteria, see the OWASP guidance on [Docker](https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html), [authentication](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html) and [password storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html).
+
+Report problems privately to the repository owner with the affected version, expected behavior and a minimal example using fictional data. Keep passwords, session identifiers, API keys, private messages and database files out of reports.
