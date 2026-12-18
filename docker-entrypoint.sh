@@ -1,13 +1,12 @@
 #!/bin/sh
-# Prepare the data mount and drop privileges before running Node.
+set -eu
 umask 077
-set -e
-DATA_DIR="${DATA_DIR:-/data}"
-mkdir -p "$DATA_DIR"
-if [ "$(id -u)" = "0" ]; then
-  if [ "$(stat -c %u "$DATA_DIR")" != "$(id -u node)" ]; then
-    chown -R node:node "$DATA_DIR"
-  fi
-  exec setpriv --reuid=node --regid=node --init-groups "$@"
+if [ "$(id -u)" = 0 ] || [ "$(id -g)" = 0 ]; then
+  echo "Use a non-root UID and GID for chat." >&2
+  exit 1
+fi
+if [ ! -w "${DATA_DIR:-/data}" ]; then
+  echo "The chat user needs write access to ./data. Check CHAT_UID and CHAT_GID." >&2
+  exit 1
 fi
 exec "$@"

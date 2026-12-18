@@ -2,20 +2,38 @@ services:
   chat:
     build: .
     restart: unless-stopped
+    user: "${CHAT_UID:-1000}:${CHAT_GID:-1000}"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 512m
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "127.0.0.1:${PORT:-3000}:3000"
     environment:
       APP_NAME: ${APP_NAME:-multiuse-webchat}
       BIND_HOST: 0.0.0.0
-      LOCAL_DOCKER_SETUP: "true" # Only with the loopback port binding above
-      ALLOW_REGISTER: ${ALLOW_REGISTER:-true}
+      ALLOW_REGISTER: "${ALLOW_REGISTER:-false}"
       INVITE_CODE: ${INVITE_CODE:-}
-      BOOTSTRAP_PASSWORD: ${BOOTSTRAP_PASSWORD:-}
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-10}
       MAX_PROFILE_IMAGE_MB: ${MAX_PROFILE_IMAGE_MB:-5}
       GIPHY_API_KEY: ${GIPHY_API_KEY:-}
-      TRUST_PROXY: ${TRUST_PROXY:-false}
+      TRUST_PROXY: "${TRUST_PROXY:-false}"
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-}
     volumes:
-      - ./data:/data
+      - type: bind
+        source: ./data
+        target: /data
+        bind:
+          create_host_path: false
       - ./rooms.json:/app/rooms.json:ro
       - ./admins.json:/app/admins.json:ro

@@ -14,6 +14,7 @@ COPY public/ ./public/
 COPY scripts/ ./scripts/
 RUN chmod +x /app/docker-entrypoint.sh && mkdir -p /data && chown node:node /data
 
+USER node
 VOLUME /data
 EXPOSE 3000
 
