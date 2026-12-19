@@ -5,6 +5,7 @@
 const crypto = require('node:crypto');
 const bcrypt = require('bcryptjs');
 const { initialAdmin } = require('../src/admins');
+require('../src/encrypted-db').initialize(require('../src/config'));
 const db = require('../src/db');
 
 try {

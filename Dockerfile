@@ -1,7 +1,7 @@
 FROM node:22-bookworm AS dependencies
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && node -e "require('better-sqlite3')(':memory:').close()"
+RUN npm ci --omit=dev --ignore-scripts && node -e "const db = require('better-sqlite3-multiple-ciphers')(':memory:'); if (db.pragma('cipher',{simple:true}) !== 'chacha20' || typeof db.key !== 'function') process.exit(1); db.close()"
 
 FROM node:22-bookworm-slim
 WORKDIR /app

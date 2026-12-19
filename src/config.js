@@ -33,6 +33,7 @@ module.exports = {
   host: process.env.BIND_HOST || '127.0.0.1',
   port: positiveInt('PORT', 3000, 65535),
   dataDir: path.resolve(process.env.DATA_DIR || path.join(root, 'data')),
+  dbKeyFile: path.resolve(process.env.DB_KEY_FILE || path.join(root, 'secrets', 'sqlite.key')),
   roomsFile: path.resolve(process.env.ROOMS_FILE || path.join(root, 'rooms.json')),
   adminsFile: path.resolve(process.env.ADMINS_FILE || path.join(root, 'admins.json')),
   allowRegister: register === 'true',

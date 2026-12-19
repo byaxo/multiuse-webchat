@@ -9,7 +9,7 @@ const net = require('node:net');
 const { spawn, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
-const Database = require('better-sqlite3');
+const { openEncrypted } = require('../src/encrypted-db');
 const root = path.resolve(__dirname, '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'multiuse-webchat-test-'));
 let starter;
@@ -17,6 +17,7 @@ const password = require('node:crypto').randomBytes(18).toString('hex');
 const env = {
   ...process.env, BIND_HOST: '127.0.0.1', APP_NAME: '', TRUST_PROXY: 'false',
   DATA_DIR: path.join(temp, 'data'), ROOMS_FILE: path.join(temp, 'rooms.json'),
+  DB_KEY_FILE: path.join(temp, 'secrets', 'sqlite.key'),
   ADMINS_FILE: path.join(temp, 'admins.json'), ALLOW_REGISTER: '', INVITE_CODE: '', PUBLIC_ORIGIN: '',
   MAX_UPLOAD_MB: '10', MAX_PROFILE_IMAGE_MB: '5',
   BOOTSTRAP_PASSWORD: '', CLIENT_IP_HEADER: '', GIPHY_API_KEY: '',
@@ -62,7 +63,7 @@ function client() {
 }
 
 function checkDatabase() {
-  const db = new Database(path.join(env.DATA_DIR, 'chat.db'), { readonly: true });
+  const db = openEncrypted(path.join(env.DATA_DIR, 'chat.db'), env.DB_KEY_FILE, { readonly: true });
   try {
     assert.equal(db.prepare('SELECT count(*) FROM users').pluck().get(), 1);
     const account = db.prepare('SELECT * FROM users').get();
@@ -162,13 +163,16 @@ async function main() {
   fs.copyFileSync(path.join(root, 'admins.json'),env.ADMINS_FILE);
   assert.deepEqual(JSON.parse(fs.readFileSync(env.ADMINS_FILE)), ['admin']);
   const invoke = (file, overrides = {}) => spawnSync(process.execPath, [file], {
-    cwd: root, env: { ...env, ...overrides, PORT: '31498' }, encoding: 'utf8', windowsHide: true, timeout: 5000,
+    cwd: root, env: { ...env, ...overrides, PORT: '31498' }, encoding: 'utf8', windowsHide: true, timeout: 15000,
   });
   const uninitialized = invoke('server.js');
+  assert.ifError(uninitialized.error);
   assert.equal(uninitialized.status, 1);
   assert.match(uninitialized.stderr, /scripts\/setup\.js/);
   const invalid = invoke('server.js', { ALLOW_REGISTER: 'typo' });
   assert.match(invalid.stderr, /ALLOW_REGISTER must be/);
+  const key = invoke('scripts/create-key.js');
+  assert.equal(key.status, 0, key.stderr);
   const setup = invoke('scripts/setup.js');
   assert.equal(setup.status, 0, setup.stderr);
   starter = /Temporary password: ([A-Za-z0-9_-]{32})/.exec(setup.stdout)?.[1];

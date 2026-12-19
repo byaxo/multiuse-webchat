@@ -14,6 +14,7 @@
 !admins.json
 **/.env*
 **/*.key
+**/secrets
 **/*.db*
 **/*.pem
 **/*.sqlite*

@@ -36,9 +36,12 @@ umask 077
 cp .env.example .env
 mkdir -p data
 chmod 700 data
+sh scripts/create-key.sh
 id -u
 id -g
 ```
+
+**Keep a separate, secure backup of `secrets/sqlite.key`.** Losing it can make the database unreadable. Compose mounts the key read-only. SQLite and its write-ahead log are encrypted. Uploaded files, avatars, configuration and older backups need separate protection. The server can read messages.
 
 Edit `.env`. Set `CHAT_UID` to the result of `id -u` and `CHAT_GID` to the result of `id -g`. Both must be nonzero. The container runs as this user and needs write access to `data/`. Keep `ALLOW_REGISTER=false`. If you want different starting channels or a different admin name, edit `rooms.json` and `admins.json` now.
 
@@ -78,9 +81,25 @@ With Node.js 22.9+ in the 22.x series or Node.js 24 and npm, start in a fresh pr
 
 ```sh
 npm ci
+npm run db:key
 npm run setup
 npm start
 ```
+
+### Upgrading an existing chat to 1.0.1
+
+**Do not run setup on an existing community.** With the old version still installed, stop the chat with `docker compose stop chat`. Back up all of `data/` (including uploads and SQLite sidecars), `.env`, `admins.json` and `rooms.json` outside the repository. Check that you can restore them. Then update the code, keep your private configuration and check [ownership and access](SECURITY.md#upgrading).
+
+For an **unencrypted** database, run these steps as the non-root owner of `data/`. Stop at the first error. Create the key only once. If you already have the key, skip the first command.
+
+```sh
+sh scripts/create-key.sh
+docker compose build
+docker compose run --rm --no-deps chat node scripts/encrypt-db.js
+docker compose up -d --wait
+```
+
+For a native install, stop Node.js and run `npm ci`, `npm run db:key`, `npm run db:encrypt` and `npm start` in order. With an already encrypted database, keep its original key and skip key generation and conversion. Check sign-in, permissions and message history before reopening the chat.
 
 ### Invite your group
 
@@ -160,9 +179,12 @@ umask 077
 cp .env.example .env
 mkdir -p data
 chmod 700 data
+sh scripts/create-key.sh
 id -u
 id -g
 ```
+
+**Guarda una copia segura de `secrets/sqlite.key` por separado.** Si pierdes la clave, podrías perder el acceso a la base de datos. Compose la monta en modo de solo lectura. Se cifran SQLite y su registro de escritura anticipada (WAL). Los adjuntos, los avatares, la configuración y las copias anteriores requieren protección aparte. El servidor puede leer los mensajes.
 
 Edita `.env`. Pon el resultado de `id -u` en `CHAT_UID` y el de `id -g` en `CHAT_GID`. Ambos deben ser distintos de cero. El contenedor se ejecutará con esos permisos y necesita poder escribir en `data/`. Deja `ALLOW_REGISTER=false`. Si quieres cambiar los canales iniciales o el nombre del administrador, edita ahora `rooms.json` y `admins.json`.
 
@@ -202,9 +224,25 @@ Con Node.js 22.x a partir de la versión 22.9 o Node.js 24 y npm, ejecuta estos 
 
 ```sh
 npm ci
+npm run db:key
 npm run setup
 npm start
 ```
+
+### Actualizar un chat existente a la versión 1.0.1
+
+**Si ya tienes una comunidad, omite la creación del administrador.** Antes de cambiar de versión, para el chat con `docker compose stop chat`. Guarda fuera del repositorio toda la carpeta `data/` (incluidos los adjuntos y los archivos auxiliares de SQLite), `.env`, `admins.json` y `rooms.json`. Comprueba que puedes restaurarlos. Después actualiza el código, conserva tu configuración privada y revisa [los permisos y el acceso](SECURITY.md#upgrading).
+
+Si la base está **sin cifrar**, ejecuta estos pasos con el usuario sin privilegios que sea propietario de `data/`. Detente si falla alguna orden. La clave se crea una sola vez. Si ya la tienes, omite la primera orden.
+
+```sh
+sh scripts/create-key.sh
+docker compose build
+docker compose run --rm --no-deps chat node scripts/encrypt-db.js
+docker compose up -d --wait
+```
+
+Si usas Node.js directamente, para el servidor y ejecuta `npm ci`, `npm run db:key`, `npm run db:encrypt` y `npm start`, en ese orden. Si la base ya está cifrada, conserva la clave original y omite la generación de la clave y la conversión. Comprueba el inicio de sesión, los permisos y el historial antes de abrir el chat.
 
 ### Cómo invitar a tu grupo
 
@@ -284,9 +322,12 @@ umask 077
 cp .env.example .env
 mkdir -p data
 chmod 700 data
+sh scripts/create-key.sh
 id -u
 id -g
 ```
+
+**Desa una còpia segura de `secrets/sqlite.key` per separat.** Si perds la clau, pots perdre l’accés a la base de dades. Compose la munta en mode de només lectura. Es xifren SQLite i el registre d’escriptura anticipada (WAL). Els fitxers adjunts, els avatars, la configuració i les còpies anteriors necessiten protecció a part. El servidor pot llegir els missatges.
 
 Edita `.env`. Posa el resultat d’`id -u` a `CHAT_UID` i el d’`id -g` a `CHAT_GID`. Cap dels dos pot ser zero. El contenidor s’executarà amb aquests permisos i ha de poder escriure a `data/`. Deixa `ALLOW_REGISTER=false`. Si vols canviar els canals inicials o el nom de l’administrador, edita ara `rooms.json` i `admins.json`.
 
@@ -326,9 +367,25 @@ Amb Node.js 22.x a partir de la versió 22.9 o Node.js 24 i npm, executa aqueste
 
 ```sh
 npm ci
+npm run db:key
 npm run setup
 npm start
 ```
+
+### Actualitzar un xat existent a la versió 1.0.1
+
+**Si ja tens una comunitat, omet la creació de l’administrador.** Abans de canviar de versió, atura el xat amb `docker compose stop chat`. Desa fora del repositori tota la carpeta `data/` (inclosos els fitxers adjunts i els auxiliars de SQLite), `.env`, `admins.json` i `rooms.json`. Comprova que els pots restaurar. Després actualitza el codi, conserva la configuració privada i revisa [els permisos i l’accés](SECURITY.md#upgrading).
+
+Si la base de dades està **sense xifrar**, executa aquestes ordres amb l’usuari sense privilegis que sigui propietari de `data/`. Atura’t si falla cap ordre. La clau es crea una sola vegada. Si ja la tens, omet la primera ordre.
+
+```sh
+sh scripts/create-key.sh
+docker compose build
+docker compose run --rm --no-deps chat node scripts/encrypt-db.js
+docker compose up -d --wait
+```
+
+Si fas servir Node.js directament, atura el servidor i executa `npm ci`, `npm run db:key`, `npm run db:encrypt` i `npm start`, en aquest ordre. Si la base de dades ja està xifrada, conserva la clau original i omet la generació de la clau i la conversió. Comprova l’inici de sessió, els permisos i l’historial abans d’obrir el xat.
 
 ### Com convidar el teu grup
 

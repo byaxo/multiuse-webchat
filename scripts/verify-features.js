@@ -6,15 +6,17 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const { once } = require('node:events');
-const Database = require('better-sqlite3');
+const Database = require('better-sqlite3-multiple-ciphers');
+const { openEncrypted } = require('../src/encrypted-db');
 const bcrypt = require('bcryptjs');
 
 const root = path.resolve(__dirname, '..');
 const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'multiuse-webchat-verify-'));
 const dataDir = path.join(temporaryRoot, 'data');
 const dbPath = path.join(dataDir, 'chat.db');
+const keyFile = path.join(temporaryRoot, 'sqlite.key');
 const imageName = `${'a'.repeat(32)}.png`;
 const roomsFile = path.join(temporaryRoot, 'rooms.json');
 const adminsFile = path.join(temporaryRoot, 'admins.json');
@@ -87,7 +89,7 @@ async function startServer() {
   base = `http://127.0.0.1:${port}`;
   serverProcess = spawn(process.execPath, ['server.js'], {
     cwd: root,
-    env: { ...process.env, BIND_HOST: '127.0.0.1', BOOTSTRAP_PASSWORD: '', PORT: String(port), DATA_DIR: dataDir, ROOMS_FILE: roomsFile, ADMINS_FILE: adminsFile,
+    env: { ...process.env, DB_KEY_FILE: keyFile, BIND_HOST: '127.0.0.1', BOOTSTRAP_PASSWORD: '', PORT: String(port), DATA_DIR: dataDir, ROOMS_FILE: roomsFile, ADMINS_FILE: adminsFile,
       ALLOW_REGISTER: 'true', INVITE_CODE: '', TRUST_PROXY: 'false', PUBLIC_ORIGIN: '', CLIENT_IP_HEADER: '', GIPHY_API_KEY: '' },
     stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
   });
@@ -168,6 +170,11 @@ async function expectSocketEvent(session, name, predicate = () => true) {
 
 async function main() {
   prepareLegacyFixture();
+  for (const script of ['create-key', 'encrypt-db']) {
+    execFileSync(process.execPath, ['scripts/' + script + '.js'], {
+      cwd: root, windowsHide: true, env: { ...process.env, DB_KEY_FILE: keyFile, DATA_DIR: dataDir },
+    });
+  }
   await startServer();
   const admin = await login('admin'), alice = await login('alice'), bob = await login('bob'), outsider = await login('outsider');
   const anonymous = client();
@@ -207,7 +214,7 @@ async function main() {
   assert.equal(afterDelete.find((message) => message.id === 2).replyTo, null);
   assert.equal((await alice.request('/api/rooms/general/pins')).body.messages.length, 0);
   assert.equal(fs.existsSync(path.join(dataDir, 'uploads', imageName)), false);
-  const checkDb = new Database(dbPath, { readonly: true });
+  const checkDb = openEncrypted(dbPath, keyFile, { readonly: true });
   assert.equal(checkDb.prepare('SELECT COUNT(*) AS count FROM message_reactions WHERE message_id=1').get().count, 0);
   assert.equal(checkDb.prepare('SELECT COUNT(*) AS count FROM messages WHERE id=1').get().count, 0);
   assert.deepEqual(checkDb.pragma('foreign_key_check'), []);
@@ -298,7 +305,7 @@ async function main() {
   assert.deepEqual((await noRoomsUser.request('/api/me')).body.rooms, []);
   await stopServer(); await startServer();
   assert.deepEqual((await admin.request('/api/admin/overview')).body.rooms, [], 'file-defined deleted rooms must not resurrect on restart');
-  const finalDb = new Database(dbPath, { readonly: true });
+  const finalDb = openEncrypted(dbPath, keyFile, { readonly: true });
   assert.deepEqual(finalDb.pragma('foreign_key_check'), []); finalDb.close();
   console.log('PASS: isolated legacy migration, channels, pins, reactions, permanent removal, display names, GIF setup, and maintenance checks.');
 }

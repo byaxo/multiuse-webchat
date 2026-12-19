@@ -1,6 +1,6 @@
 # Security and deployment
 
-This guide applies to the main branch after v1.0.0. Follow the [installation guide](README.md) for a new community. Keep the application private until the first administrator has changed the temporary password.
+This guide covers v1.0.1. Follow the [installation guide](README.md) for a new community. Keep the application private until the first administrator has changed the temporary password.
 
 ## What the defaults protect
 
@@ -64,13 +64,23 @@ docker compose restart chat
 
 For a stopped service with an existing database, run `docker compose run --rm --no-deps chat node scripts/adduser.js admin` and then start the service. With native Node.js, use `npm run adduser -- admin` and restart Node.js. The command prompts for a private password, updates its hash and revokes existing sessions. Do not put passwords in shell arguments.
 
+## Database encryption
+
+The app uses [better-sqlite3-multiple-ciphers](https://github.com/m4heshd/better-sqlite3-multiple-ciphers) with [ChaCha20-Poly1305](https://utelle.github.io/SQLite3MultipleCiphers/docs/ciphers/cipher_chacha20/). SQLite database pages and the write-ahead log are encrypted. The server still needs access to plaintext in memory. An operator with control of the host or container can read the key. Uploaded files, avatars, configuration and older copies of the database need their own protection.
+
+Generate one random 32-byte binary key per installation. The Linux Compose helper reads the system random device and refuses to overwrite a file. Compose mounts `./secrets/sqlite.key` at `/run/secrets/sqlite.key` read-only. The file must be readable by the service UID. Use mode 0400 for the key and 0700 for its parent. With native Node.js the default is also `secrets/sqlite.key`. Set `DB_KEY_FILE` for another private path outside the data directory. On Windows, restrict file access to the service account and trusted administrators using NTFS permissions.
+
+Back up the key separately in a secure location. Store the database backup and corresponding key as a matched pair when testing a restore. If the key is missing or incorrect, stop the chat and check the mounts, ownership and original key. Never replace the key to fix an opening error. A new key cannot unlock an existing database. Keep keys out of images, logs, support requests and version control.
+
 ## Upgrading
 
 1. Record your current commit, image, port, account list and private configuration. Stop the old service. Copy **all** of `data/`, including any SQLite sidecar files and uploads, together with `.env`, `rooms.json` and `admins.json` to a protected location outside the repository. Verify that a separate copy can be restored.
 2. Keep the same data directory and administrator identities. Review the new `.env.example` and merge your own settings without overwriting them. Remove the old bootstrap variable, set `ALLOW_REGISTER=false` explicitly for a closed group and confirm the proxy settings. A previous explicit `true` still enables registration.
 3. Check `ls -ldn data data/uploads` and `ls -ln data/chat.db`. Set `CHAT_UID` and `CHAT_GID` to a non-root owner with read and write access to the data. The entrypoint no longer changes ownership. For Dockge, prepare the directory next to the stack's Compose file, check the resolved bind mount and use the same IDs in the stack settings. Resolve any mismatched ownership on the host before startup. Do not use blanket world-write permissions.
-4. Use `docker compose config --quiet`, then `docker compose up -d --build --wait`. Skip the first-run setup command on existing installs. Recover an unchanged public starter password from the server terminal. Existing private passwords and explicit channel grants are retained. For very old databases that predate channel permissions, only General is assigned automatically. Review membership before opening access.
+4. With an unencrypted database, follow the [offline upgrade steps](README.md#upgrading-an-existing-chat-to-101). Keep all processes that use the database stopped. Allow space for a second copy, its journal and any pending [WAL](https://sqlite.org/wal.html) data. Generate the key once as the service user, save it separately and build the new image before running the migration. For an encrypted installation, restore the original key, skip key creation and start the updated service with `docker compose up -d --build --wait`. Skip the first-run setup command on existing installs. Recover an unchanged public starter password from the server terminal. Existing private passwords and explicit channel grants are retained. For very old databases that predate channel permissions, only General is assigned automatically. Review membership before opening access.
 5. Check `/healthz`, history, uploads and channel access with a regular account. To roll back, stop the new service and restore the old code, configuration and complete matching data snapshot together. Keep the failed copy separate until recovery is confirmed.
+
+The offline command lets SQLite checkpoint pending writes, converts a private working copy, reopens it with the key and compares the schema, row IDs and values. It checks integrity and foreign keys before replacing the main file in the same filesystem. An interruption can leave a private `data/.encrypt-*` directory containing sensitive data. Keep it protected and check the original and backup before removing any leftovers. A failed conversion can leave SQLite in rollback journal mode. The chat enables WAL again at startup. Converting a database does not securely erase old disk blocks, snapshots or backups.
 
 ## Limits and reporting
 

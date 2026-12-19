@@ -2,14 +2,14 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const Database = require('better-sqlite3');
+const { openEncrypted } = require('./encrypted-db');
 const config = require('./config');
 
 if (process.platform !== 'win32') process.umask(0o077);
 const uploadsDir = path.join(config.dataDir, 'uploads');
 fs.mkdirSync(uploadsDir, { recursive: true });
 
-const db = new Database(path.join(config.dataDir, 'chat.db'));
+const db = openEncrypted(path.join(config.dataDir, 'chat.db'), config.dbKeyFile);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 const hadAccessTable = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_rooms'").get();

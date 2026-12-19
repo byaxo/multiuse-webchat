@@ -9,6 +9,7 @@ const bcrypt = require('bcryptjs');
 const { Server } = require('socket.io');
 
 const config = require('./src/config');
+if (process.env.BOOTSTRAP_PASSWORD) require('./src/encrypted-db').initialize(config);
 const db = require('./src/db');
 const auth = require('./src/auth');
 const { normalizeEmoji } = require('./src/emoji-catalog');
