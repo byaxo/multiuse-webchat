@@ -14,6 +14,7 @@ const db = require('./src/db');
 const auth = require('./src/auth');
 const { normalizeEmoji } = require('./src/emoji-catalog');
 const gifs = require('./src/gifs');
+const voiceFormat = require('./public/voice-format');
 
 const { adminNames, initialAdmin, isAdmin } = require('./src/admins');
 const retiredPassword = 'ChangeMe-Now!';
@@ -53,6 +54,7 @@ const io = new Server(server, {
   maxHttpBufferSize: 1e5,
   allowRequest: (req, callback) => callback(null, sameOrigin(req)),
 });
+const members = require('./src/members')(io, db, isAdmin);
 
 app.disable('x-powered-by');
 app.set('case sensitive routing', true);
@@ -65,13 +67,13 @@ app.use((req, res, next) => {
   }
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
   const ws = requestOrigin(req).replace(/^http/, 'ws');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader(
     'Content-Security-Policy',
-    `default-src 'self'; img-src 'self' data: blob: https://*.giphy.com https://*.giphyusercontent.com; connect-src 'self' ${ws} https://api.giphy.com; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`
+    `default-src 'self'; media-src 'self' blob:; img-src 'self' data: blob: https://*.giphy.com https://*.giphyusercontent.com; connect-src 'self' ${ws} https://api.giphy.com; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`
   );
   next();
 });
@@ -206,6 +208,7 @@ app.post('/api/register', async (req, res) => {
       throw e;
     }
     auth.limits.registerIp.hit(ip);
+    members.changed();
     auth.startSession(req, res, user.id);
     res.json({ ok: true });
   } catch (e) {
@@ -249,6 +252,10 @@ app.post('/api/logout', (req, res) => {
   if (req.tokenHash) io.in(`session:${req.tokenHash}`).disconnectSockets(true);
   auth.endSession(req, res);
   res.json({ ok: true });
+});
+
+app.get('/api/members', auth.requireUser, (req, res) => {
+  res.json({ users: members.list(req.user), now: Date.now() });
 });
 
 app.get('/api/me', auth.requireUser, (req, res) => {
@@ -434,7 +441,7 @@ app.post('/api/profile', auth.requireUser, limitUploads, (req, res) => {
       const profile = db.getProfile(req.user.id);
       for (const socket of await io.in(`user:${req.user.id}`).fetchSockets()) socket.data.user.displayName = displayName;
       broadcastProfile(req.user.id);
-      broadcastPresence().catch((e) => console.error('presence:', e));
+      members.changed();
       res.json({ profile });
     } catch (e) {
       if (newName && !committed) { try { await fs.promises.unlink(path.join(db.uploadsDir, newName)); } catch { /* Best-effort cleanup */ } }
@@ -484,6 +491,59 @@ app.post('/api/rooms/:slug/image', auth.requireUser, requireRoomAccess, limitUpl
       if (!e.status) console.error('upload:', e);
       res.status(e.status || 500).json({ error: e.status ? e.message : 'Server error', ...(e.maintenance ? { maintenance: e.maintenance } : {}) });
     }
+  });
+});
+
+async function removeAttachment(name) {
+  if (!name || !/^[a-f0-9]{32}\.(jpg|png|gif|webp|wav)$/.test(name)) return;
+  try { await fs.promises.unlink(path.join(db.uploadsDir, name)); }
+  catch (e) { if (e.code !== 'ENOENT') console.error('attachment cleanup:', e.code); }
+}
+
+const readVoice = express.raw({ type: 'audio/wav', limit: 44 + 2 * voiceFormat.maxSamples, inflate: false });
+app.post('/api/rooms/:slug/voice', auth.requireUser, requireRoomAccess, limitUploads, (req, res) => {
+  if (!req.is('audio/wav')) return res.status(415).json({ error: 'Expected a WAV voice note.' });
+  if (auth.limits.voiceUpload.blocked(req.user.id)) {
+    return res.status(429).json({ error: 'Please wait before sending another voice note.' });
+  }
+  const replyTo = req.query.replyTo === undefined ? null : Number(req.query.replyTo);
+  if (replyTo !== null && (!Number.isSafeInteger(replyTo) || replyTo < 1 || !db.canReplyTo(replyTo, req.room.id))) {
+    return res.status(400).json({ error: 'You cannot reply to this message.' });
+  }
+  auth.limits.voiceUpload.hit(req.user.id);
+  readVoice(req, res, async err => {
+    let pending;
+    try {
+      if (err?.type === 'entity.too.large') return res.status(413).json({ error: 'Voice notes cannot exceed two minutes.' });
+      if (err || !Buffer.isBuffer(req.body)) return res.status(400).json({ error: 'Could not read the audio.' });
+      const voice = voiceFormat.describe(req.body);
+      if (!voice) return res.status(415).json({ error: 'Invalid voice note format or duration.' });
+      const name = crypto.randomBytes(16).toString('hex') + '.wav';
+      const handle = await fs.promises.open(path.join(db.uploadsDir, name), 'wx', 0o600);
+      pending = name;
+      try { await handle.writeFile(req.body); } finally { await handle.close(); }
+      const room = assertLiveRequest(req, false, req.room.id);
+      if (replyTo && !db.canReplyTo(replyTo, room.id)) return res.status(400).json({ error: 'The message you replied to is no longer available.' });
+      const message = db.insertVoice(room, req.user, name, replyTo, voice);
+      pending = null;
+      io.to('room:' + room.slug).emit('message', message);
+      res.status(201).json({ message });
+    } catch (e) {
+      if (!e.status) console.error('voice:', e.code);
+      res.status(e.status || 500).json({ error: e.status ? e.message : 'Could not save your voice note.' });
+    } finally {
+      if (pending) await removeAttachment(pending);
+    }
+  });
+});
+
+app.get('/api/messages/:id/voice', auth.requireUser, (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  const message = accessibleMessage(req);
+  if (!message || !/^[a-f0-9]{32}\.wav$/.test(message.voice_file || '')) return res.status(404).end();
+  res.type('audio/wav');
+  res.sendFile(message.voice_file, { root: db.uploadsDir, cacheControl: false }, err => {
+    if (err && !res.headersSent) res.status(err.status === 416 ? 416 : 404).end();
   });
 });
 
@@ -544,10 +604,7 @@ app.delete('/api/messages/:id/permanent', auth.requireUser, requireAdmin, async 
   if (!message) return res.status(404).json({ error: 'Message not found' });
   db.deleteMessagePermanently(message.id);
   io.to(`room:${message.slug}`).emit('messages-removed', { room: message.slug, ids: [message.id] });
-  if (message.image && /^[a-f0-9]{32}\.(jpg|png|gif|webp)$/.test(message.image)) {
-    try { await fs.promises.unlink(path.join(db.uploadsDir, message.image)); }
-    catch (e) { if (e.code !== 'ENOENT') console.error('message file cleanup:', e); }
-  }
+  await removeAttachment(message.voice_file || message.image);
   res.json({ ok: true });
 });
 
@@ -587,13 +644,10 @@ app.delete('/api/messages/:id', auth.requireUser, async (req, res) => {
   const deleted = db.markMessageDeleted(id, req.user.id);
   if (!deleted) return res.status(409).json({ error: 'This message was already deleted' });
   io.to(`room:${message.slug}`).emit('message-deleted', {
-    id, room: message.slug, text: '', image: null, deleted: true, ts: message.ts,
+    id, room: message.slug, text: '', image: null, voice: null, deleted: true, ts: message.ts,
     user: { id: message.user_id, username: message.username, displayName: message.display_name || message.username, color: message.color, avatar: message.avatar ? `/profile-uploads/${message.avatar}` : null }, hearts: 0, heartedByMe: false, reactions: [], pinned: false, gifId: null,
   });
-  if (message.image) {
-    try { await fs.promises.unlink(path.join(db.uploadsDir, message.image)); }
-    catch (e) { if (e.code !== 'ENOENT') console.error('message image cleanup:', e); }
-  }
+  await removeAttachment(message.voice_file || message.image);
   res.json({ ok: true });
 });
 
@@ -652,7 +706,7 @@ app.patch('/api/admin/rooms/:slug', auth.requireUser, requireAdmin, (req, res) =
       io.in(`room:${req.params.slug}`).socketsLeave(`room:${req.params.slug}`);
     }
     io.emit('rooms-changed');
-    broadcastPresence().catch((e) => console.error('presence:', e));
+    members.changed();
     res.json({ room });
   } catch (e) {
     if (String(e.code).startsWith('SQLITE_CONSTRAINT')) return res.status(409).json({ error: 'This channel ID is already in use' });
@@ -673,7 +727,7 @@ app.post('/api/admin/rooms', auth.requireUser, requireAdmin, async (req, res) =>
     const room = db.createRoom({ slug, name: name.trim(), description: description.trim(), icon: icon || '💬' });
     await joinAdminsToRoom(room.id);
     io.emit('rooms-changed');
-    broadcastPresence().catch((e) => console.error('presence:', e));
+    members.changed();
     res.status(201).json({ room });
   } catch (e) {
     if (String(e.code).startsWith('SQLITE_CONSTRAINT')) return res.status(409).json({ error: 'This channel ID is already in use' });
@@ -686,7 +740,7 @@ app.delete('/api/admin/rooms/:slug', auth.requireUser, requireAdmin, (req, res) 
   if (!db.deactivateRoom(req.params.slug)) return res.status(400).json({ error: 'Cannot disable this channel' });
   io.emit('rooms-changed');
   io.in(`room:${req.params.slug}`).socketsLeave(`room:${req.params.slug}`);
-  broadcastPresence().catch((e) => console.error('presence:', e));
+  members.changed();
   res.json({ ok: true });
 });
 
@@ -696,12 +750,8 @@ app.delete('/api/admin/rooms/:slug/permanent', auth.requireUser, requireAdmin, a
   io.to(`room:${deleted.slug}`).emit('messages-removed', { room: deleted.slug, ids: deleted.ids });
   io.emit('rooms-changed');
   io.in(`room:${deleted.slug}`).socketsLeave(`room:${deleted.slug}`);
-  for (const name of deleted.imageFiles) {
-    if (!/^[a-f0-9]{32}\.(jpg|png|gif|webp)$/.test(name)) continue;
-    try { await fs.promises.unlink(path.join(db.uploadsDir, name)); }
-    catch (e) { if (e.code !== 'ENOENT') console.error('admin room file cleanup:', e); }
-  }
-  broadcastPresence().catch((e) => console.error('presence:', e));
+  for (const name of deleted.files) await removeAttachment(name);
+  members.changed();
   res.json({ ok: true, removedMessages: deleted.ids.length });
 });
 
@@ -711,7 +761,7 @@ app.post('/api/admin/rooms/:slug/restore', auth.requireUser, requireAdmin, async
     const room = db.getRoom(req.params.slug);
     if (room) await joinAdminsToRoom(room.id);
     io.emit('rooms-changed');
-    broadcastPresence().catch((e) => console.error('presence:', e));
+    members.changed();
     res.json({ ok: true });
   } catch (e) {
     console.error('restore room:', e);
@@ -727,6 +777,7 @@ app.patch('/api/admin/users/:id/status', auth.requireUser, requireAdmin, (req, r
   if (typeof req.body?.disabled !== 'boolean') return res.status(400).json({ error: 'Set disabled to true or false' });
   const updated = db.setUserDisabled(id, req.body.disabled);
   if (req.body.disabled) io.in(`user:${id}`).disconnectSockets(true);
+  members.changed();
   res.json({ user: updated });
 });
 
@@ -768,12 +819,8 @@ app.delete('/api/admin/users/:id', auth.requireUser, requireAdmin, async (req, r
   for (const [slug, ids] of byRoom) io.to(`room:${slug}`).emit('messages-removed', { room: slug, ids });
   io.in(`user:${id}`).disconnectSockets(true);
 
-  for (const name of deleted.imageFiles) {
-    if (!/^[a-f0-9]{32}\.(jpg|png|gif|webp)$/.test(name)) continue;
-    try { await fs.promises.unlink(path.join(db.uploadsDir, name)); }
-    catch (e) { if (e.code !== 'ENOENT') console.error('admin account file cleanup:', e); }
-  }
-  broadcastPresence().catch((e) => console.error('presence:', e));
+  for (const name of deleted.files) await removeAttachment(name);
+  members.changed();
   res.json({ ok: true });
 });
 
@@ -785,7 +832,7 @@ app.put('/api/admin/users/:id/rooms/:slug', auth.requireUser, requireAdmin, (req
   const changed = db.setRoomAccess(id, room.slug, true);
   if (changed) io.in(`user:${id}`).socketsJoin(`room:${room.slug}`);
   io.in(`user:${id}`).emit('access-changed');
-  broadcastPresence().catch((e) => console.error('presence:', e));
+  members.changed();
   res.json({ ok: true, changed });
 });
 
@@ -797,7 +844,7 @@ app.delete('/api/admin/users/:id/rooms/:slug', auth.requireUser, requireAdmin, (
   const changed = db.setRoomAccess(id, room.slug, false);
   if (changed) io.in(`user:${id}`).socketsLeave(`room:${room.slug}`);
   io.in(`user:${id}`).emit('access-changed');
-  broadcastPresence().catch((e) => console.error('presence:', e));
+  members.changed();
   res.json({ ok: true, changed });
 });
 
@@ -829,18 +876,6 @@ async function joinAdminsToRoom(roomId) {
   }
 }
 
-async function broadcastPresence() {
-  for (const room of db.getRooms()) {
-    const sockets = await io.in(`room:${room.slug}`).fetchSockets();
-    const online = new Map();
-    for (const socket of sockets) {
-      const user = socket.data.user;
-      if (user) online.set(user.id, { id: user.id, username: user.username, displayName: user.displayName || user.username, color: user.color });
-    }
-    io.to(`room:${room.slug}`).emit('presence', { room: room.slug, users: [...online.values()] });
-  }
-}
-
 io.use((socket, next) => {
   const token = auth.parseCookies(socket.request.headers.cookie)[config.cookieName];
   const s = auth.sessionFromToken(token);
@@ -856,8 +891,7 @@ io.on('connection', (socket) => {
   socket.join(`user:${socket.data.user.id}`);
   const rooms = isAdmin(socket.data.user) ? db.getRooms() : db.getRoomsForUser(socket.data.user.id);
   for (const room of rooms) socket.join(`room:${room.slug}`);
-  broadcastPresence().catch((e) => console.error('presence:', e));
-  socket.on('disconnect', () => broadcastPresence().catch((e) => console.error('presence:', e)));
+  members.connect(socket);
 
   const typingTimers = new Map();
   function stopTyping(slug) {

@@ -109,6 +109,7 @@ const limits = {
   profileEdit: makeLimiter(12, MIN),
   resetPassword: makeLimiter(10, 15 * MIN),
   imageUpload: makeLimiter(20, 60 * MIN), // Uploads per user
+  voiceUpload: makeLimiter(20, 10 * MIN), // Voice notes per user
   messageUser: makeLimiter(15, 10 * 1000), // Shared across connections
   reactionUser: makeLimiter(40, 10 * 1000),
 };

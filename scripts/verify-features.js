@@ -148,9 +148,13 @@ async function socketSession(connection) {
   return { endpoint, packet, connection, events: packet.split('\x1e').filter((value) => value.startsWith('42')).map((value) => JSON.parse(value.slice(2))) };
 }
 
-async function sendSocket(session, name, payload) {
-  const response = await fetch(session.endpoint, { method: 'POST', headers: { Cookie: session.connection.cookie, 'Content-Type': 'text/plain' }, body: `42${JSON.stringify([name, payload])}`, signal: AbortSignal.timeout(5000) });
-  assert.equal(response.status, 200, `socket accepts ${name} packet`);
+async function postSocketPacket(session, body) {
+  const response = await fetch(session.endpoint, { method: 'POST', headers: { Cookie: session.connection.cookie, 'Content-Type': 'text/plain' }, body, signal: AbortSignal.timeout(5000) });
+  assert.equal(response.status, 200, 'socket accepts polling packet');
+}
+
+function sendSocket(session, name, payload) {
+  return postSocketPacket(session, `42${JSON.stringify([name, payload])}`);
 }
 
 async function expectSocketEvent(session, name, predicate = () => true) {
@@ -168,6 +172,112 @@ async function expectSocketEvent(session, name, predicate = () => true) {
   assert.fail(`Expected ${name} event for existing socket`);
 }
 
+async function member(viewer, username) {
+  const { users } = (await viewer.request('/api/members')).body;
+  const matches = users.filter((user) => user.username === username);
+  assert.equal(matches.length, 1, `one member row for ${username} across all tabs`);
+  return matches[0];
+}
+
+async function checkMembers(admin, adminLive, alice, bob, outsider) {
+  console.log('Checking member visibility, active rooms, multiple tabs, and last activity…');
+  await client().request('/api/members', 'GET', undefined, 401);
+  const initial = await bob.request('/api/members');
+  assert.match(initial.response.headers.get('cache-control'), /no-store/);
+  assert.deepEqual(initial.body.users.map((user) => user.username).sort(), ['admin', 'alice', 'bob', 'outsider']);
+  assert.equal(initial.body.users.find((user) => user.username === 'alice').status, 'offline');
+
+  const first = await socketSession(alice);
+  await sendSocket(first, 'view-room', { room: 'general', active: true });
+  const update = await expectSocketEvent(adminLive, 'members-changed', (event) => event.active === 1);
+  assert.deepEqual(update, { active: 1 }, 'global update contains only the active user count');
+  const shared = await member(bob, 'alice');
+  assert.equal(shared.status, 'online');
+  assert.equal(shared.room, 'general');
+  assert.equal(shared.lastActive, null);
+  assert.equal(shared.canViewProfile, true);
+  const unrelated = await member(outsider, 'alice');
+  assert.equal(unrelated.room, null);
+  assert.equal(unrelated.canViewProfile, false);
+  await outsider.request('/api/users/2/profile', 'GET', undefined, 404);
+  await sendSocket(first, 'view-room', { room: 'secret', active: true });
+  assert.equal((await member(admin, 'alice')).room, 'general', 'forged room switch is ignored');
+
+  const second = await socketSession(alice);
+  await sendSocket(second, 'view-room', { room: 'legacy', active: true });
+  assert.equal((await member(admin, 'alice')).room, 'legacy', 'latest active tab wins');
+  assert.equal((await member(bob, 'alice')).room, null, 'a shared profile does not reveal a private room');
+  const twoTabs = await expectSocketEvent(adminLive, 'members-changed', (event) => event.active > 0);
+  assert.equal(twoTabs.active, 1, 'two active tabs count once');
+  await admin.request('/api/admin/users/2/rooms/legacy', 'DELETE');
+  assert.equal((await member(admin, 'alice')).room, null, 'revoking access hides the room immediately');
+  await admin.request('/api/admin/users/2/rooms/legacy', 'PUT', {});
+  await postSocketPacket(second, '41'); // Socket.IO disconnect for this tab only.
+  const remaining = await member(bob, 'alice');
+  assert.equal(remaining.status, 'online');
+  assert.equal(remaining.room, 'general');
+
+  await sendSocket(first, 'view-room', { active: false });
+  const away = await member(bob, 'alice');
+  assert.equal(away.status, 'away');
+  assert.equal(away.room, null);
+  assert.ok(Number.isSafeInteger(away.lastActive) && away.lastActive >= initial.body.now);
+  await sendSocket(first, 'view-room', { room: 'general', active: true });
+  assert.equal((await member(bob, 'alice')).status, 'online');
+  await postSocketPacket(first, '41');
+  const offline = await member(bob, 'alice');
+  assert.equal(offline.status, 'offline');
+  assert.equal(offline.room, null);
+  assert.ok(Number.isSafeInteger(offline.lastActive) && offline.lastActive >= away.lastActive);
+  return offline.lastActive;
+}
+
+async function checkVoice(admin, adminLive, alice, bob, outsider) {
+  console.log('Checking audio, channel permissions, seeking and file removal…');
+  const format = require('../public/voice-format');
+  const note = Buffer.concat([format.header(16000), Buffer.alloc(32000, 50)]);
+  const send = (who, body, reply = '') => fetch(base + '/api/rooms/general/voice' + reply, {
+    method: 'POST', headers: { Cookie: who.cookie, 'Content-Type': 'audio/wav' }, body,
+  });
+  assert.equal((await send(client(), note)).status, 401);
+  assert.equal((await send(outsider, note)).status, 404);
+  assert.equal((await send(alice, Buffer.alloc(note.length))).status, 415);
+  assert.equal((await send(alice, note.subarray(0, -2))).status, 415);
+  assert.equal((await send(alice, Buffer.alloc(44 + 2 * format.maxSamples + 2))).status, 413);
+  assert.equal((await send(alice, note, '?replyTo=4')).status, 400);
+  const post = await send(alice, note, '?replyTo=1');
+  assert.equal(post.status, 201);
+  const { message } = await post.json();
+  assert.equal(message.replyTo.id, 1);
+  assert.equal(message.voice.durationMs, 1000);
+  assert.equal(message.voice.peaks.length, 48);
+  const id = message.id;
+  await expectSocketEvent(adminLive, 'message', m => m.id === id && !!m.voice);
+  const pathVoice = '/api/messages/' + id + '/voice';
+  await client().request(pathVoice, 'GET', undefined, 401);
+  await outsider.request(pathVoice, 'GET', undefined, 404);
+  const read = await fetch(base + pathVoice, { headers: { Cookie: bob.cookie, Range: 'bytes=0-43' } });
+  assert.equal(read.status, 206);
+  assert.match(read.headers.get('cache-control'), /no-store/);
+  assert.deepEqual(Buffer.from(await read.arrayBuffer()), note.subarray(0,44));
+  await admin.request('/api/messages/' + id + '/pin', 'PUT', {});
+  assert.equal((await bob.request('/api/rooms/general/pins')).body.messages[0].voice.durationMs, 1000);
+  const reply = (await (await send(bob, note, '?replyTo=' + id)).json()).message;
+  assert.equal(reply.replyTo.voice.durationMs, 1000);
+  await bob.request('/api/messages/' + id, 'DELETE', undefined, 404);
+  await alice.request('/api/messages/' + id, 'DELETE');
+  await alice.request(pathVoice, 'GET', undefined, 404);
+  const messages = (await bob.request('/api/rooms/general/messages')).body.messages;
+  assert.equal(messages.find(m => m.id === id).voice, null);
+  assert.equal(messages.find(m => m.id === reply.id).replyTo.voice, null);
+  await admin.request('/api/messages/' + reply.id + '/permanent', 'DELETE');
+  const files = () => fs.readdirSync(path.join(dataDir, 'uploads')).filter(f => f.endsWith('.wav'));
+  assert.equal(files().length, 0);
+  const keep = await send(alice, note);
+  assert.equal(keep.status, 201);
+  return '/api/messages/' + (await keep.json()).message.id + '/voice';
+}
+
 async function main() {
   prepareLegacyFixture();
   for (const script of ['create-key', 'encrypt-db']) {
@@ -180,6 +290,8 @@ async function main() {
   const anonymous = client();
   const adminLive = await socketSession(admin);
 
+  const aliceLastActive = await checkMembers(admin, adminLive, alice, bob, outsider);
+  const savedVoice = await checkVoice(admin, adminLive, alice, bob, outsider);
   console.log('Checking migration, emoji reactions, pins, and access boundaries…');
   const history = (await alice.request('/api/rooms/general/messages')).body.messages;
   const legacyHeart = history.find((message) => message.id === 3).reactions.find((reaction) => reaction.emoji === '❤️');
@@ -192,6 +304,11 @@ async function main() {
   const pins = (await alice.request('/api/rooms/general/pins')).body.messages;
   assert.equal(pins.length, 1); assert.equal(pins[0].id, 1); assert.equal(pins[0].pinned, true);
   await outsider.request('/api/rooms/general/pins', 'GET', undefined, 404);
+  await admin.request('/api/admin/users/4/status', 'PATCH', { disabled: true });
+  assert.equal((await member(admin, 'outsider')).status, 'disabled');
+  assert.ok(!(await bob.request('/api/members')).body.users.some((user) => user.id === 4));
+  await admin.request('/api/admin/users/4/status', 'PATCH', { disabled: false });
+  assert.equal((await member(bob, 'outsider')).status, 'offline');
   await alice.request('/api/messages/4/reactions', 'POST', { emoji: '😀' }, 404);
   for (const emoji of ['😀', '👩🏽‍💻', '❤️']) {
     const result = await alice.request('/api/messages/1/reactions', 'POST', { emoji });
@@ -264,11 +381,12 @@ async function main() {
   assert.ok(connected.packet.split('\x1e').some((packet) => packet.startsWith('40{')), `socket should authenticate: ${connected.packet}`);
   await alice.request('/api/admin/maintenance', 'PUT', { enabled: true }, 403);
   await admin.request('/api/admin/maintenance', 'PUT', { enabled: true });
+  await alice.request(savedVoice, 'GET', undefined, 503);
   const maintenance = (await anonymous.request('/api/maintenance')).body;
   assert.equal(maintenance.enabled, true); assert.ok(maintenance.by);
   const maintenanceMe = (await alice.request('/api/me')).body;
   assert.deepEqual(maintenanceMe.rooms, []); assert.equal(maintenanceMe.maintenance.enabled, true);
-  for (const url of ['/api/rooms/general/messages', '/api/rooms/general/pins', '/api/rooms/general/users', '/api/messages/2/reactions?emoji=%F0%9F%98%80', '/api/notifications']) {
+  for (const url of ['/api/members', '/api/rooms/general/messages', '/api/rooms/general/pins', '/api/rooms/general/users', '/api/messages/2/reactions?emoji=%F0%9F%98%80', '/api/notifications']) {
     await alice.request(url, 'GET', undefined, 503);
   }
   const uppercaseRoute = await alice.request('/API/rooms/general/messages', 'GET', undefined, null);
@@ -290,13 +408,16 @@ async function main() {
   await stopServer(); await startServer();
   assert.equal((await anonymous.request('/api/maintenance')).body.enabled, true);
   await alice.request('/api/rooms/general/messages', 'GET', undefined, 503);
+  assert.equal((await member(admin, 'alice')).lastActive, aliceLastActive, 'last activity survives a restart');
   const persistedRooms = (await admin.request('/api/admin/overview')).body.rooms;
   assert.deepEqual(persistedRooms.map((room) => room.slug), ['secret', 'renamed', 'general']);
   assert.equal(persistedRooms.find((room) => room.slug === 'general').name, 'General Updated');
   await admin.request('/api/admin/maintenance', 'PUT', { enabled: false });
   await alice.request('/api/rooms/general/messages');
+  assert.equal((await fetch(base + savedVoice, { headers: { Cookie: alice.cookie } })).status, 200);
   await admin.request('/api/admin/rooms/renamed/permanent', 'DELETE');
   await admin.request('/api/admin/rooms/general/permanent', 'DELETE');
+  assert.ok(!fs.readdirSync(path.join(dataDir, 'uploads')).some(name => name.endsWith('.wav')));
   const fallbackUser = client(); await fallbackUser.request('/api/register', 'POST', { username: 'fallbackuser', password });
   assert.deepEqual((await fallbackUser.request('/api/me')).body.rooms.map((room) => room.slug), ['secret']);
   await admin.request('/api/admin/rooms/secret/permanent', 'DELETE');

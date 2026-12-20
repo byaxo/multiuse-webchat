@@ -80,6 +80,7 @@ function checkDatabase() {
 async function verifyUI() {
   const browser = await require('playwright-core').chromium.launch({
     executablePath: process.env.BROWSER_PATH, headless: true,
+    args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
   });
   const errors = [];
   try {
@@ -142,19 +143,33 @@ async function verifyUI() {
     await send(page,'I’ll bring coffee. ☕');
     await page.waitForSelector('.reply-quote');
     await send(member, 'And I’ll bring the map. See you there!');
-    await page.locator('#presence').getByText(/Online \(2\).*Jamie/).waitFor();
+    await page.click('#members-open');
+    await page.locator('.member-row[data-status="online"]').filter({hasText: 'Jamie'}).waitFor();
+    await page.click('#members-close');
     await page.waitForSelector('#typing-indicator', { state:'hidden',timeout:1200 });
     await page.waitForSelector('.toast', { state:'hidden' });
     await page.mouse.move(50,600);
     if (process.argv.includes('--preview')) {
       await page.screenshot({path:path.join(root, 'docs', 'chat.png')});
     }
+    await member.click('#members-open');
+    await member.getByRole('searchbox').fill('Alex');
+    await member.locator('.member-row').filter({ hasText: 'Alex' }).waitFor();
+    await member.click('#members-close');
+    await member.click('#voice-start');
+    await member.locator('#voice-clock').getByText(/0:0[1-9]/).waitFor();
+    await member.click('#voice-stop');
+    await member.click('#voice-review .voice-toggle');
+    await member.waitForSelector('#voice-review .is-playing');
+    await member.click('#voice-send');
+    await page.click('#messages .voice-toggle');
+    await page.waitForSelector('#messages .is-playing');
     for (const app of [page,member]) {
       assert(await app.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       assert.equal(await app.locator('html').getAttribute('lang'),'en');
     }
     assert.deepEqual(errors,[]);
-    console.log('PASS desktop and mobile, onboarding, live chat, permissions, reactions, replies and pins');
+    console.log('PASS desktop and mobile, onboarding, live chat, permissions, reactions, replies, pins, members and voice notes');
   } finally { await browser.close(); }
 }
 

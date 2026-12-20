@@ -44,7 +44,16 @@
   };
   let stick = true; // Keep the feed at the bottom while reading the latest messages.
   const coarse = window.matchMedia('(pointer: coarse)').matches;
+  const narrowComposer = window.matchMedia('(max-width: 430px)');
+  function updatePlaceholder() {
+    els.input.placeholder = state.pending ? (narrowComposer.matches ? 'Caption' : 'Add a caption (optional)') :
+      (narrowComposer.matches ? 'Message' : 'Write a message');
+  }
+  updatePlaceholder();
+  narrowComposer.addEventListener('change', updatePlaceholder);
   const messageMenuOrigins = new WeakMap();
+  const voice = window.createVoiceNotes({ state, toast, onMessage, clearReply, stopTyping, closeMentionSuggestions });
+  const members = window.createMembersPanel({ state, api, openUserProfile, scrollToEnd: () => { if (stick) scrollBottom(); } });
 
   /* Helpers */
   async function api(url) {
@@ -167,7 +176,7 @@
     if (m.replyTo) {
       const quote = document.createElement('button');
       quote.type = 'button'; quote.className = 'reply-quote';
-      const quotedText = m.replyTo.deleted ? 'Deleted message' : (m.replyTo.text || (m.replyTo.image ? '📷 Image' : 'Message'));
+      const quotedText = messageSummary(m.replyTo);
       quote.textContent = `↪ ${displayName(m.replyTo.user)}: ${quotedText}`;
       quote.setAttribute('aria-label', `Reply to ${m.replyTo.user.username}: ${quotedText}`);
       quote.addEventListener('click', () => {
@@ -181,6 +190,9 @@
       deleted.className = 'deleted-label';
       deleted.textContent = 'This message was deleted';
       bubble.appendChild(deleted);
+    } else if (m.voice) {
+      bubble.classList.add('voice-bubble');
+      bubble.appendChild(voice.player(m.id, m.voice));
     } else if (m.image || m.gifId) {
       const img = document.createElement('img');
       img.className = 'pic';
@@ -409,10 +421,10 @@
     const d = state.data[slug];
     if (!d) return;
     stopTyping();
-    if (state.current && state.current !== slug) clearReply();
+    if (state.current && state.current !== slug) { voice.leave(); clearReply(); }
     closeMentionSuggestions();
     state.current = slug;
-    renderPresence();
+    members.report();
     renderTyping();
     els.rooms.classList.remove('mobile-open');
     els.mobileRoomToggle.setAttribute('aria-expanded', 'false');
@@ -506,7 +518,7 @@
     const title = mentioned
       ? `${everyone ? 'Everyone was mentioned' : 'You were mentioned'} in ${channel}`
       : `${room?.icon || '💬'} ${channel}`;
-    const content = `${displayName(message.user)}: ${message.text || (message.image ? 'sent an image' : message.gifId ? 'sent a GIF' : 'sent a message')}`.slice(0, 180);
+    const content = `${displayName(message.user)}: ${message.text || (message.voice ? 'sent a voice note' : message.image ? 'sent an image' : message.gifId ? 'sent a GIF' : 'sent a message')}`.slice(0, 180);
     if ('Notification' in window && Notification.permission === 'granted') {
       const options = { body: content, tag: `chat-message-${message.id}`, icon: '/logo.svg', data: { room: message.room } };
       if (state.notificationServiceWorker) state.notificationServiceWorker.showNotification(title, options).catch(() => {});
@@ -564,9 +576,17 @@
   }
 
   function updateCachedMessage(update) {
+    if (update.deleted) {
+      voice.removed(update.id);
+      if (state.replyTo?.id === update.id) clearReply();
+      if (els.pinsDialog.open) loadPins();
+    }
     for (const d of Object.values(state.data)) {
       const m = d.msgs.find((x) => x.id === update.id);
       if (m) Object.assign(m, update);
+      if (update.deleted) for (const item of d.msgs) {
+        if (item.replyTo?.id === update.id) item.replyTo = { id: update.id, user: update.user, deleted: true };
+      }
     }
     if (state.current && state.data[state.current].msgs.some((m) => m.id === update.id)) renderList();
   }
@@ -590,8 +610,13 @@
     if (changed && state.current) renderList();
   }
 
+  function messageSummary(message) {
+    if (message.deleted) return 'Deleted message';
+    return message.text || (message.voice ? '🎙️ Voice note' : message.image ? '📷 Image' : message.gifId ? 'GIF' : 'Message');
+  }
+
   function beginReply(message) {
-    const text = message.deleted ? 'Deleted message' : (message.text || (message.image ? '📷 Image' : 'Message'));
+    const text = messageSummary(message);
     state.replyTo = { id: message.id, username: message.user.username, text: text.slice(0, 180) };
     els.replyPreviewUser.textContent = displayName(message.user);
     els.replyPreviewText.textContent = `: ${state.replyTo.text}`;
@@ -628,13 +653,6 @@
     } catch (e) { toast(e.message); }
   }
   els.heartsClose.addEventListener('click', () => els.heartsDialog.close());
-
-  const presenceByChannel = new Map();
-  function renderPresence() {
-    const users = presenceByChannel.get(state.current);
-    const names = users?.map(displayName) || [];
-    els.presence.textContent = !users ? '' : names.length ? `Online (${names.length}): ${names.join(', ')}` : 'Nobody online';
-  }
 
   function renderTyping() {
     const users = Object.values(state.typingByRoom[state.current] || {});
@@ -952,18 +970,19 @@
     for (const room of me.rooms) data[room.slug] = state.data[room.slug] || { msgs: [], users: [], usersLoaded: false, loaded: false, hasMore: false, loading: false, unread: 0 };
     state.data = data;
     const allowedSlugs = new Set(me.rooms.map((room) => room.slug));
-    for (const slug of presenceByChannel.keys()) if (!allowedSlugs.has(slug)) presenceByChannel.delete(slug);
     state.notificationPrefs.rooms = state.notificationPrefs.rooms.filter((slug) => allowedSlugs.has(slug));
-    if (!data[state.current]) { state.current = null; clearReply(); clearPending(); }
+    if (!data[state.current]) { voice.leave(); state.current = null; clearReply(); clearPending(); }
     renderRoomsNav();
     if (els.notificationDialog.open) await loadNotificationPreferences();
     setChatEnabled(me.rooms.length > 0);
     if (me.rooms.length) await selectRoom(state.current || me.rooms[0].slug);
-    else { els.title.textContent = 'No channels'; els.desc.textContent = ''; els.presence.textContent = ''; els.list.textContent = 'No channels available.'; }
+    else { members.report(); els.title.textContent = 'No channels'; els.desc.textContent = ''; els.list.textContent = 'No channels available.'; }
+    members.refresh();
   }
 
   function setChatEnabled(enabled) {
-    for (const control of [els.input, els.send, els.attach, els.gifsOpen, els.pinsOpen]) control.disabled = !enabled;
+    for (const control of [els.input, els.send, els.attach, els.gifsOpen, els.pinsOpen, $('#voice-start')]) control.disabled = !enabled;
+    if (!enabled) voice.leave();
   }
 
   let maintenancePoll;
@@ -984,6 +1003,7 @@
     els.maintenanceToggle.textContent = maintenance.enabled ? 'Disable maintenance' : 'Enable maintenance';
     document.body.classList.toggle('has-maintenance-banner', maintenance.enabled);
     if (maintenance.enabled && !state.isAdmin) {
+      members.block();
       closeMessageMenus(); document.querySelectorAll('dialog[open]').forEach((dialog) => dialog.close());
       stopTyping(); clearReply(); clearPending(); state.data = Object.create(null); state.rooms = []; state.current = null;
       renderRoomsNav(); els.list.textContent = message; els.title.textContent = 'Maintenance'; els.desc.textContent = 'Please try again later.'; els.presence.textContent = '';
@@ -1024,6 +1044,7 @@
         const card = document.createElement('article'); card.className = 'pinned-message';
         const who = document.createElement('strong'); who.textContent = `${displayName(message.user)} · ${new Date(message.ts).toLocaleString('en-US')}`; card.appendChild(who);
         const text = document.createElement('p'); appendText(text, message.text || ''); card.appendChild(text);
+        if (message.voice) card.appendChild(voice.player(message.id, message.voice));
         if (message.image || message.gifId) {
           const img = document.createElement('img'); img.alt = 'Pinned image'; img.className = 'pinned-image';
           if (message.image) img.src = message.image; else renderGifImage(img, message.gifId);
@@ -1243,12 +1264,13 @@
     let first = true;
     socket.on('connect', () => {
       els.status.hidden = true;
+      members.report();
+      members.refresh();
       if (!first) resync();
       first = false;
     });
     socket.on('disconnect', (reason) => {
-      presenceByChannel.clear();
-      renderPresence();
+      members.disconnected();
       if (reason === 'io server disconnect') { if (state.maintenance.enabled && !state.isAdmin) return; location.reload(); return; }
       els.status.hidden = false;
     });
@@ -1268,6 +1290,7 @@
       const roomData = state.data[room];
       if (!roomData || !Array.isArray(ids)) return;
       const removed = new Set(ids);
+      for (const id of removed) voice.removed(id);
       roomData.msgs = roomData.msgs.filter((message) => !removed.has(message.id));
       for (const message of roomData.msgs) {
         if (message.replyTo && removed.has(message.replyTo.id)) message.replyTo = null;
@@ -1286,9 +1309,9 @@
       }
       if (state.current && state.data[state.current].msgs.some((m) => m.id === update.id)) renderList();
     });
-    socket.on('presence', ({ room, users }) => {
-      presenceByChannel.set(room, users);
-      if (state.current === room) renderPresence();
+    socket.on('members-changed', ({ active }) => {
+      els.presence.textContent = active + ' online';
+      members.refresh();
     });
     socket.on('access-changed', () => location.reload());
     socket.on('rooms-changed', () => refreshRooms().catch((e) => toast(e.message)));
@@ -1307,11 +1330,11 @@
     els.preview.hidden = true;
     els.previewImg.removeAttribute('src');
     els.file.value = '';
-    els.input.placeholder = 'Write a message';
+    updatePlaceholder();
   }
 
   function setPending(file) {
-    if (!file) return;
+    if (!file || voice.busy()) return;
     if (!/^image\/(jpeg|png|gif|webp)$/.test(file.type)) { toast('Choose a JPG, PNG, GIF or WebP image'); return; }
     if (file.size > state.maxMb * 1024 * 1024) { toast(`The image exceeds the ${state.maxMb} MB limit`); return; }
     clearPending();
@@ -1319,7 +1342,7 @@
     state.previewUrl = URL.createObjectURL(file);
     els.previewImg.src = state.previewUrl;
     els.preview.hidden = false;
-    els.input.placeholder = 'Add a caption (optional)';
+    updatePlaceholder();
     if (!coarse) els.input.focus();
   }
 
@@ -1351,7 +1374,7 @@
   function submit(e) {
     if (e) e.preventDefault();
     closeMentionSuggestions();
-    if (state.sending || !state.current) return;
+    if (state.sending || !state.current || voice.busy()) return;
     const slug = state.current;
     const text = els.input.value.trim();
     if (state.pending) { sendImage(slug, text); return; }

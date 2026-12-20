@@ -457,3 +457,111 @@ button { cursor: pointer; }
   .brand-lockup { gap: 10px; }
   .me .link-btn { padding: 6px; font-size: 12px; }
 }
+
+/* Member list */
+:root {
+  --member-accent: #176864;
+  --member-highlight: #def5ef;
+  --member-online: #169e66;
+}
+:root[data-theme="dark"] {
+  --member-accent: #65e4c4;
+  --member-highlight: #1c4047;
+  --member-online: #47ce8c;
+}
+.chat-head-tools { flex: none; gap: 8px; }
+.chat-head-tools .icon-btn { width: 39px; min-width: 39px; height: 39px; padding: 0; border-radius: 10px; }
+.chat-head-tools .theme-switch { margin-left: 6px; }
+.chat-head > div:first-child { flex: 1 1 auto; }
+.chat-head h2, #room-desc, #presence { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-head #presence { font-size: 13px; }
+#presence:not(:empty)::before {
+  content: ""; display: inline-block; vertical-align: 1px; margin-right: 6px;
+  width: 8px; height: 8px; background: var(--member-online); border-radius: 50%;
+}
+#members-open[aria-expanded="true"] { background: var(--member-highlight); color: var(--member-accent); border-color: transparent; }
+.members-panel {
+  background: var(--card); color: var(--text); padding: 0; margin: 0;
+  border: none; border-left: 1px solid var(--line); min-width: 0; min-height: 0; max-height: none;
+  overflow: hidden; box-sizing: border-box;
+}
+.members-panel[open] { display: flex; flex-direction: column; }
+.members-panel::backdrop { background: rgb(14 10 23 / 56%); }
+@media (min-width: 1080px) {
+  .app.members-visible { grid-template-columns: 272px minmax(0, 1fr) clamp(268px, 21vw, 320px); }
+  .members-panel { position: static; width: 100%; max-width: none; height: 100%; }
+}
+@media (max-width: 1079px) {
+  .members-panel {
+    position: fixed; inset: 0 0 0 auto; width: min(345px, 91vw); max-width: none;
+    height: 100vh; height: 100dvh; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+    box-shadow: -10px 0 32px rgb(0 0 0 / 14%);
+  }
+}
+.members-heading { display: flex; align-items: center; gap: 9px; padding: 14px 12px 10px 19px; }
+.members-heading h2 { margin: 0; font-size: 18px; letter-spacing: -.025em; }
+#members-total {
+  padding: 2px 8px; border-radius: 8px; font-size: 12px; font-weight: 700;
+  color: var(--member-accent); background: var(--member-highlight);
+}
+#members-total:empty { display: none; }
+#members-close { width: 36px; height: 36px; color: var(--muted); margin-left: auto; }
+.members-search {
+  display: flex; align-items: center; gap: 9px; margin: 0 15px 9px; padding: 0 11px; height: 38px; flex: none;
+  background: var(--paper); color: var(--muted); border-radius: 10px; border: 1px solid transparent;
+}
+.members-search:focus-within { border-color: var(--member-accent); }
+#members-search { padding: 0; font-size: 14px; outline: none; background: transparent; color: var(--text); border: none; flex: 1; min-width: 0; height: 100%; }
+#members-search::placeholder { color: var(--muted); }
+#members-list { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 0 9px 18px; scrollbar-width: thin; }
+#members-status { margin: 20px; font-size: 14px; color: var(--muted); text-align: center; }
+.member-group + .member-group { margin-top: 13px; }
+.member-heading { margin: 0; padding: 13px 10px 6px; color: var(--muted); font-size: 11.5px; font-weight: 750; text-transform: uppercase; letter-spacing: .075em; }
+.member-count { font-variant-numeric: tabular-nums; }
+.member-row {
+  --row-bg: var(--card);
+  width: 100%; display: flex; align-items: center; gap: 12px;
+  text-align: left; padding: 8px 10px; border: 0; border-radius: 10px; background: var(--row-bg);
+}
+button.member-row:is(:hover, :focus-visible) { --row-bg: var(--paper); }
+button.member-row:focus-visible { outline-offset: -2px; }
+.member-portrait { position: relative; display: flex; flex: none; }
+.member-portrait .avatar { overflow: hidden; width: 38px; height: 38px; font-size: 16px; }
+.member-portrait img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.member-portrait::after {
+  content: ""; position: absolute; bottom: -1px; right: -1px; box-sizing: border-box;
+  width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--row-bg); background: var(--member-online);
+}
+.member-row[data-status="away"] .member-portrait::after {
+  background: radial-gradient(circle at 23% 22%, var(--row-bg) 40%, #eaad32 43%);
+}
+.member-row:is([data-status="offline"], [data-status="disabled"]) .member-portrait::after {
+  background: var(--row-bg); box-shadow: inset 0 0 0 3px #8d8a98;
+}
+.member-row:is([data-status="offline"], [data-status="disabled"]) .avatar { filter: saturate(.48); opacity: .8; }
+.member-row:is([data-status="offline"], [data-status="disabled"]) .member-name { color: var(--muted); }
+.member-info { min-width: 0; display: grid; gap: 1px; }
+.member-top { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.member-detail, .member-name { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.member-name { font-size: 15px; font-weight: 650; line-height: 1.35; }
+.member-detail { display: block; color: var(--muted); font-size: 13px; line-height: 1.4; }
+.member-hash { margin-right: 4px; font-size: 14px; font-weight: 700; }
+.member-self { color: var(--member-accent); background: var(--member-highlight); border-radius: 5px; font-size: 11px; padding: 1px 5px; line-height: 1.45; font-weight: 600; }
+@media (max-width: 1079px) {
+  #members-search { font-size: 16px; }
+  .chat-head-tools { flex-wrap: wrap; justify-content: flex-end; max-width: 246px; }
+}
+@media (max-width: 760px) {
+  .chat-head-tools { max-width: 175px; gap: 5px; }
+  .chat-head-tools .icon-btn { width: 38px; min-width: 38px; height: 40px; }
+  .chat-head-tools .theme-switch { margin-left: 1px; }
+  .chat-head-tools #theme-label { display: none; }
+  .chat-head-tools .status { order: 2; font-size: 12px; }
+  .chat-head { padding: 9px 12px; }
+  .chat-head #presence, .chat-head #room-desc { font-size: 12px; }
+}
+@media (max-width: 375px) {
+  .sidebar .side-brand { display: none; }
+  .sidebar .mobile-room-toggle { padding-inline: 8px; gap: 5px; }
+  .sidebar .mobile-room-label { font-size: 14px; }
+}

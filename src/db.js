@@ -56,6 +56,12 @@ CREATE TABLE IF NOT EXISTS messages (
   reply_to INTEGER REFERENCES messages(id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_room ON messages(room_id, id);
+CREATE TABLE IF NOT EXISTS voice_notes (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  filename TEXT NOT NULL UNIQUE,
+  duration_ms INTEGER NOT NULL,
+  peaks TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS user_rooms (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
@@ -105,6 +111,7 @@ ensureColumn('users', 'bio', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('users', 'avatar', 'TEXT');
 ensureColumn('users', 'must_change_password', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('users', 'display_name', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('users', 'last_active_at', 'INTEGER');
 ensureColumn('rooms', 'origin', "TEXT NOT NULL DEFAULT 'file'");
 ensureColumn('rooms', 'disabled_by_admin', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('messages', 'deleted_at', 'INTEGER');
@@ -189,8 +196,10 @@ const q = {
   touchSession: db.prepare('UPDATE sessions SET last_seen = ? WHERE token_hash = ?'),
   deleteSession: db.prepare('DELETE FROM sessions WHERE token_hash = ?'),
   insertMessage: db.prepare('INSERT INTO messages (room_id, user_id, text, image, created_at, reply_to) VALUES (?, ?, ?, ?, ?, ?)'),
+  insertVoice: db.prepare('INSERT INTO voice_notes (message_id, filename, duration_ms, peaks) VALUES (?, ?, ?, ?)'),
   messages: db.prepare(`
     SELECT m.id, m.text, m.image, m.gif_id, m.deleted_at, m.created_at AS ts, m.reply_to,
+      v.duration_ms, v.peaks, pv.duration_ms AS reply_voice_ms,
       EXISTS(SELECT 1 FROM message_pins pin WHERE pin.message_id = m.id) AS pinned,
       u.id AS uid, u.username, u.display_name, u.color, u.avatar,
       p.id AS reply_id, p.text AS reply_text, p.image AS reply_image, p.gif_id AS reply_gif, p.deleted_at AS reply_deleted_at,
@@ -200,15 +209,27 @@ const q = {
     FROM messages m JOIN users u ON u.id = m.user_id
     LEFT JOIN messages p ON p.id = m.reply_to AND p.room_id = m.room_id
     LEFT JOIN users pu ON pu.id = p.user_id
+    LEFT JOIN voice_notes v ON v.message_id = m.id
+    LEFT JOIN voice_notes pv ON pv.message_id = p.id
     WHERE m.room_id = ? AND (? IS NULL OR m.id < ?)
     ORDER BY m.id DESC LIMIT ?`),
   messageById: db.prepare(`SELECT m.id, m.room_id, m.user_id, m.text, m.image, m.gif_id, m.deleted_at, m.created_at AS ts,
-      r.slug, u.username, u.display_name, u.color, u.avatar
+      r.slug, u.username, u.display_name, u.color, u.avatar,
+      (SELECT filename FROM voice_notes WHERE message_id = m.id) AS voice_file
     FROM messages m JOIN rooms r ON r.id = m.room_id JOIN users u ON u.id = m.user_id WHERE m.id = ?`),
   replyTarget: db.prepare('SELECT 1 FROM messages WHERE id = ? AND room_id = ?'),
   heartUsers: db.prepare(`SELECT u.id, u.username, u.color FROM message_hearts h JOIN users u ON u.id = h.user_id
     WHERE h.message_id = ? ORDER BY h.created_at, u.username COLLATE NOCASE`),
   listUsers: db.prepare(`SELECT id, username, display_name AS displayName, color, created_at, disabled_at FROM users ORDER BY username COLLATE NOCASE`),
+  members: db.prepare(`SELECT u.id, u.username, COALESCE(NULLIF(u.display_name, ''), u.username) AS displayName,
+      u.color, u.avatar, u.disabled_at IS NOT NULL AS disabled,
+      COALESCE(u.last_active_at, (SELECT MAX(last_seen) FROM sessions WHERE user_id = u.id)) AS lastActive,
+      (? OR u.id = ? OR EXISTS (
+        SELECT 1 FROM user_rooms a JOIN user_rooms b ON b.room_id = a.room_id
+        JOIN rooms r ON r.id = a.room_id WHERE a.user_id = ? AND b.user_id = u.id AND r.active = 1
+      )) AS canViewProfile
+    FROM users u WHERE u.disabled_at IS NULL OR ?`),
+  activity: db.prepare('UPDATE users SET last_active_at = ? WHERE id = ? AND (last_active_at IS NULL OR last_active_at < ?)'),
   roomUsers: db.prepare(`SELECT DISTINCT u.id, u.username, COALESCE(NULLIF(u.display_name, ''), u.username) AS displayName, u.color FROM users u
     JOIN user_rooms ur ON ur.user_id = u.id JOIN rooms r ON r.id = ur.room_id
     WHERE ur.room_id = ? AND r.active = 1 AND u.disabled_at IS NULL ORDER BY u.username COLLATE NOCASE`),
@@ -219,7 +240,7 @@ const q = {
   saveNotificationPrefs: db.prepare(`INSERT INTO notification_preferences (user_id, rooms, mentions, updated_at) VALUES (?, ?, ?, ?)
     ON CONFLICT(user_id) DO UPDATE SET rooms = excluded.rooms, mentions = excluded.mentions, updated_at = excluded.updated_at`),
   roomForDeletion: db.prepare('SELECT id, slug, origin FROM rooms WHERE slug = ?'),
-  roomMessagesForDeletion: db.prepare('SELECT id, image FROM messages WHERE room_id = ?'),
+  roomMessagesForDeletion: db.prepare('SELECT m.id, COALESCE(m.image, v.filename) AS file FROM messages m LEFT JOIN voice_notes v ON v.message_id = m.id WHERE m.room_id = ?'),
   deleteRoomMessages: db.prepare('DELETE FROM messages WHERE room_id = ?'),
   deleteRoomAccess: db.prepare('DELETE FROM user_rooms WHERE room_id = ?'),
   deleteRoom: db.prepare('DELETE FROM rooms WHERE id = ?'),
@@ -232,7 +253,8 @@ const q = {
   userById: db.prepare('SELECT id, username, display_name AS displayName, disabled_at FROM users WHERE id = ?'),
   disableUser: db.prepare('UPDATE users SET disabled_at = ? WHERE id = ?'),
   deleteUserSessions: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
-  userMessages: db.prepare(`SELECT m.id, m.image, r.slug FROM messages m JOIN rooms r ON r.id = m.room_id WHERE m.user_id = ?`),
+  userMessages: db.prepare(`SELECT m.id, COALESCE(m.image, v.filename) AS file, r.slug FROM messages m JOIN rooms r ON r.id = m.room_id
+    LEFT JOIN voice_notes v ON v.message_id = m.id WHERE m.user_id = ?`),
   clearDeletedByUser: db.prepare('UPDATE messages SET deleted_by = NULL WHERE deleted_by = ?'),
   deleteUserMessages: db.prepare('DELETE FROM messages WHERE user_id = ?'),
   deleteUser: db.prepare('DELETE FROM users WHERE id = ?'),
@@ -283,6 +305,7 @@ function toPublic(row, slug) {
     room: slug,
     text: deleted ? '' : row.text,
     image: !deleted && row.image ? `/uploads/${row.image}` : null,
+    voice: !deleted && row.duration_ms ? { durationMs: row.duration_ms, peaks: JSON.parse(row.peaks) } : null,
     gifId: !deleted ? row.gif_id || null : null,
     ts: row.ts,
     deleted,
@@ -296,6 +319,7 @@ function toPublic(row, slug) {
       deleted: !!row.reply_deleted_at,
       text: row.reply_deleted_at ? '' : row.reply_text,
       image: !row.reply_deleted_at && row.reply_image ? `/uploads/${row.reply_image}` : null,
+      voice: !row.reply_deleted_at && row.reply_voice_ms ? { durationMs: row.reply_voice_ms } : null,
       gifId: !row.reply_deleted_at ? row.reply_gif || null : null,
       user: { id: row.reply_uid, username: row.reply_username, displayName: row.reply_display_name || row.reply_username, color: row.reply_color, avatar: row.reply_avatar ? `/profile-uploads/${row.reply_avatar}` : null },
     } : null,
@@ -339,6 +363,8 @@ module.exports = {
   },
   hasRoomAccess: (userId, slug) => !!q.hasRoomAccess.get(userId, String(slug)),
   listUsers: () => q.listUsers.all().map((u) => ({ ...u, rooms: q.listUserRooms.all(u.id) })),
+  listMembers: (viewerId, admin) => q.members.all(+admin, viewerId, viewerId, +admin),
+  recordActivity: (id, at) => q.activity.run(at, id, at),
   listRoomUsers: (roomId) => q.roomUsers.all(roomId),
   getUserById: (id) => q.userById.get(id),
   getRawProfile: (id) => q.userProfile.get(id),
@@ -371,7 +397,7 @@ module.exports = {
       const result = q.deleteUser.run(id);
       return result.changes ? {
         messages,
-        imageFiles: [...messages.map((message) => message.image), avatar].filter(Boolean),
+        files: [...messages.map((message) => message.file), avatar].filter(Boolean),
       } : null;
     })();
   },
@@ -399,7 +425,7 @@ module.exports = {
       q.deleteRoomMessages.run(room.id);
       q.deleteRoomAccess.run(room.id);
       q.deleteRoom.run(room.id);
-      return { slug: room.slug, ids: messages.map((message) => message.id), imageFiles: messages.map((message) => message.image).filter(Boolean) };
+      return { slug: room.slug, ids: messages.map((message) => message.id), files: messages.map((message) => message.file).filter(Boolean) };
     })();
   },
   restoreRoom: (slug) => q.restoreRoom.run(slug).changes > 0,
@@ -449,6 +475,12 @@ module.exports = {
     db.prepare('DELETE FROM sessions WHERE last_seen <= ?').run(Date.now() - config.sessionMaxAgeMs);
   },
   deleteSession: (hash) => q.deleteSession.run(hash),
+  insertVoice: db.transaction((room, user, filename, replyTo, voice) => {
+    const info = q.insertMessage.run(room.id, user.id, '', null, Date.now(), replyTo);
+    const id = Number(info.lastInsertRowid);
+    q.insertVoice.run(id, filename, voice.durationMs, JSON.stringify(voice.peaks));
+    return toPublic(q.messages.get(user.id, room.id, id + 1, id + 1, 1), room.slug);
+  }),
   insertMessage(room, user, text, image, replyTo = null, gifId = null) {
     const ts = Date.now();
     const info = q.insertMessage.run(room.id, user.id, text, image || null, ts, replyTo);
@@ -467,6 +499,7 @@ module.exports = {
       q.clearMessageHearts.run(id);
       db.prepare('DELETE FROM message_reactions WHERE message_id = ?').run(id);
       db.prepare('DELETE FROM message_pins WHERE message_id = ?').run(id);
+      db.prepare('DELETE FROM voice_notes WHERE message_id = ?').run(id);
     })();
     return { ...message, deleted_at: Date.now() };
   },

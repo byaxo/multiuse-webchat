@@ -8,6 +8,7 @@
   <title>multiuse-webchat</title>
   <script src="/theme.js"></script>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/voice.css">
 </head>
 <body>
   <div id="maintenance-banner" class="maintenance-banner" role="status" hidden></div>
@@ -46,6 +47,9 @@
           <span class="status" id="status" hidden>Reconnecting…</span>
           <button type="button" class="icon-btn toolbar-button" id="pins-open" aria-label="View pinned messages" title="Pinned messages">📌</button>
           <button type="button" class="icon-btn notification-open" id="notification-open" aria-label="Notification settings" title="Notifications">🔔</button>
+          <button type="button" class="icon-btn toolbar-button" id="members-open" aria-label="View members" title="Members" aria-controls="members-panel" aria-expanded="false">
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="7.5" r="4"/><path d="M4.5 21v-1.6a6 6 0 0 1 6-6h3a6 6 0 0 1 6 6V21"/></svg>
+          </button>
           <label class="theme-switch" title="Switch between light and dark mode">
             <input id="theme-toggle" type="checkbox" role="switch" aria-label="Dark mode">
             <span class="theme-track" aria-hidden="true"><span></span></span>
@@ -80,9 +84,40 @@
         <input type="file" id="file" accept="image/jpeg,image/png,image/gif,image/webp" hidden>
         <button type="button" class="icon-btn toolbar-button gif-open" id="gifs-open" aria-label="Search GIFs" title="Search GIFs">GIF</button>
         <textarea id="input" rows="1" maxlength="2000" placeholder="Write a message" aria-label="Message" aria-autocomplete="list" aria-controls="mention-suggestions" aria-expanded="false"></textarea>
+        <button type="button" class="icon-btn" id="voice-start" aria-label="Record voice note" title="Record voice note (up to 2 min)">
+          <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><rect x="8.5" y="2" width="7" height="13" rx="3.5"/><path d="M5 10.5v1a7 7 0 0 0 14 0v-1M12 18.5V22M9 22h6"/></svg>
+        </button>
         <button type="submit" class="btn-send" id="send">Send</button>
       </form>
+      <div class="composer voice-composer" id="voice-composer" hidden>
+        <button type="button" class="icon-btn" id="voice-cancel" aria-label="Discard recording" title="Discard recording">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg>
+        </button>
+        <div id="voice-live">
+          <span id="voice-status" role="status">Starting microphone…</span>
+          <span id="voice-clock"></span>
+          <span id="voice-level" aria-hidden="true"></span>
+        </div>
+        <div id="voice-review" hidden></div>
+        <button type="button" id="voice-stop" class="btn-send" hidden>Stop</button>
+        <button type="button" id="voice-send" class="btn-send" aria-label="Send voice note" hidden>Send</button>
+      </div>
     </main>
+    <dialog class="members-panel" id="members-panel" aria-labelledby="members-title">
+      <header class="members-heading">
+        <h2 id="members-title">Members</h2>
+        <span id="members-total"></span>
+        <button class="icon-btn" type="button" id="members-close" aria-label="Close member list">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+      <label class="members-search">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
+        <input type="search" id="members-search" aria-label="Search members" placeholder="Search members" maxlength="60" autocomplete="off">
+      </label>
+      <div id="members-status" role="status" hidden></div>
+      <div id="members-list"></div>
+    </dialog>
   </div>
 
   <div class="lightbox" id="lightbox" hidden><img id="lightbox-img" alt=""></div>
@@ -211,6 +246,9 @@
   </dialog>
   <script src="/gifs.js"></script>
   <script src="/socket.io/socket.io.js"></script>
+  <script src="/members.js"></script>
+  <script src="/voice-format.js"></script>
+  <script src="/voice.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>
