@@ -86,9 +86,11 @@ npm run setup
 npm start
 ```
 
-### Upgrading an existing chat to 1.0.1
+### Upgrading an existing chat to 1.1
 
 **Do not run setup on an existing community.** With the old version still installed, stop the chat with `docker compose stop chat`. Back up all of `data/` (including uploads and SQLite sidecars), `.env`, `admins.json` and `rooms.json` outside the repository. Check that you can restore them. Then update the code, keep your private configuration and check [ownership and access](SECURITY.md#upgrading).
+
+If you already use an encrypted database, keep the original key and run `docker compose up -d --build --wait` after updating the code. The app adds the member activity column and voice note table on startup. Skip the conversion below.
 
 For an **unencrypted** database, run these steps as the non-root owner of `data/`. Stop at the first error. Create the key only once. If you already have the key, skip the first command.
 
@@ -118,6 +120,8 @@ New members start in **General**. Open **Admin → Members and channel access** 
 - Type `@` and choose a name, or write `@"sam"`. Use `@everyone` to mention the whole channel.
 - Open the three-dot menu to reply or react. Admins can also pin messages. Click the pin in the header to see them all.
 - Share images, see who’s online or typing, and use the bell to choose alerts for channels and mentions while the app is open. Click your avatar to edit your profile or change your password.
+- Open **Members** in the header to search by name or @username. Signed-in users can see who is online, away or offline and when each person was last active. You only see the current channel if you have access to it.
+- Tap the microphone, record for up to two minutes, then select **Stop** to listen before sending. You can discard the recording. Recording requires HTTPS or localhost and microphone permission. WAV files in `data/uploads/` are outside the encrypted database. Protect this folder and its backups.
 - Deleting your own message leaves a marker. Admins can remove messages permanently, suspend accounts and reset passwords.
 
 ### Settings
@@ -229,9 +233,11 @@ npm run setup
 npm start
 ```
 
-### Actualizar un chat existente a la versión 1.0.1
+### Actualizar un chat existente a la versión 1.1
 
 **Si ya tienes una comunidad, omite la creación del administrador.** Antes de cambiar de versión, para el chat con `docker compose stop chat`. Guarda fuera del repositorio toda la carpeta `data/` (incluidos los adjuntos y los archivos auxiliares de SQLite), `.env`, `admins.json` y `rooms.json`. Comprueba que puedes restaurarlos. Después actualiza el código, conserva tu configuración privada y revisa [los permisos y el acceso](SECURITY.md#upgrading).
+
+Si la base de datos ya está cifrada, conserva la clave original y ejecuta `docker compose up -d --build --wait` tras actualizar el código. Al arrancar, la aplicación añade la columna de actividad y la tabla de notas de voz. Omite la conversión que se describe a continuación.
 
 Si la base está **sin cifrar**, ejecuta estos pasos con el usuario sin privilegios que sea propietario de `data/`. Detente si falla alguna orden. La clave se crea una sola vez. Si ya la tienes, omite la primera orden.
 
@@ -261,6 +267,8 @@ Al registrarse, cada persona entra en **General**. En **Admin → Members and ch
 - Escribe `@` y elige un nombre o escribe directamente `@"sam"`. Con `@everyone` mencionas a todo el canal.
 - Abre el menú de los tres puntos para responder o reaccionar. Los administradores también pueden fijar mensajes. El icono de la chincheta abre la lista de mensajes fijados en ese canal.
 - Puedes compartir imágenes y ver quién está en línea o escribiendo. Pulsa la campana para elegir qué avisos quieres recibir por canal o por mención mientras tengas el chat abierto. Desde tu avatar puedes editar el perfil o cambiar la contraseña.
+- Abre **Members** en la cabecera y busca por nombre o @usuario. Quienes hayan iniciado sesión pueden ver quién está en línea, ausente o desconectado y cuándo estuvo activo por última vez. Solo verás el canal actual si tienes acceso a él.
+- Pulsa el micrófono, graba hasta dos minutos y pulsa **Stop** para escuchar la grabación antes de enviarla. También puedes descartarla. Para grabar necesitas HTTPS o localhost y permiso para usar el micrófono. Los archivos WAV se guardan en `data/uploads/`, fuera de la base de datos cifrada. Protege esa carpeta y sus copias de seguridad.
 - Al borrar un mensaje propio queda una marca. Los administradores pueden eliminar mensajes de forma permanente, suspender cuentas y restablecer contraseñas.
 
 ### Configuración
@@ -372,9 +380,11 @@ npm run setup
 npm start
 ```
 
-### Actualitzar un xat existent a la versió 1.0.1
+### Actualitzar un xat existent a la versió 1.1
 
 **Si ja tens una comunitat, omet la creació de l’administrador.** Abans de canviar de versió, atura el xat amb `docker compose stop chat`. Desa fora del repositori tota la carpeta `data/` (inclosos els fitxers adjunts i els auxiliars de SQLite), `.env`, `admins.json` i `rooms.json`. Comprova que els pots restaurar. Després actualitza el codi, conserva la configuració privada i revisa [els permisos i l’accés](SECURITY.md#upgrading).
+
+Si la base de dades ja està xifrada, conserva la clau original i executa `docker compose up -d --build --wait` després d’actualitzar el codi. En arrencar, l’aplicació afegeix la columna d’activitat i la taula de notes de veu. Omet la conversió que es descriu a continuació.
 
 Si la base de dades està **sense xifrar**, executa aquestes ordres amb l’usuari sense privilegis que sigui propietari de `data/`. Atura’t si falla cap ordre. La clau es crea una sola vegada. Si ja la tens, omet la primera ordre.
 
@@ -404,6 +414,8 @@ Quan algú es registra, entra a **General**. Des d’**Admin → Members and cha
 - Escriu `@` i tria un nom o escriu directament `@"sam"`. Amb `@everyone` menciones tothom del canal.
 - Obre el menú dels tres punts per respondre o reaccionar a un missatge. Els administradors també poden fixar missatges. La icona de la xinxeta obre la llista de missatges fixats al canal.
 - Pots compartir imatges i veure qui està en línia o qui està escrivint. Prem la campana per triar quins avisos vols rebre per canal o per menció mentre tinguis el xat obert. Des del teu avatar pots editar el perfil o canviar la contrasenya.
+- Obre **Members** a la capçalera i cerca per nom o @usuari. Les persones que han iniciat sessió poden veure qui està en línia, absent o desconnectat i quan ha estat actiu cada membre per darrera vegada. Només veuràs el canal actual si hi tens accés.
+- Prem el micròfon, grava fins a dos minuts i prem **Stop** per escoltar la gravació abans d’enviar-la. També la pots descartar. Per gravar cal HTTPS o localhost i permís per fer servir el micròfon. Els fitxers WAV es desen a `data/uploads/`, fora de la base de dades xifrada. Protegeix aquesta carpeta i les còpies de seguretat.
 - Quan esborres un missatge teu, en queda una marca. Els administradors poden suprimir missatges definitivament, suspendre comptes i restablir contrasenyes.
 
 ### Configuració
