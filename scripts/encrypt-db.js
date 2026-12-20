@@ -67,7 +67,7 @@ function migrate() {
       source.exec('BEGIN EXCLUSIVE');
       check(source);
       if (!source.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='users'").get()) {
-        throw new Error('Expected a multiuse-webchat database.');
+        throw new Error('Expected a multiuse-chat database.');
       }
       fs.copyFileSync(file, stage, fs.constants.COPYFILE_EXCL);
       fs.chmodSync(stage, 0o600);

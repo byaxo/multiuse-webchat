@@ -29,7 +29,7 @@ if (publicOrigin) {
 
 module.exports = {
   root,
-  appName: (process.env.APP_NAME || 'multiuse-webchat').slice(0, 40),
+  appName: (process.env.APP_NAME || 'multiuse-chat').slice(0, 40),
   host: process.env.BIND_HOST || '127.0.0.1',
   port: positiveInt('PORT', 3000, 65535),
   dataDir: path.resolve(process.env.DATA_DIR || path.join(root, 'data')),

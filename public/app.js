@@ -33,7 +33,7 @@
   };
 
   const state = {
-    me: null, appName: 'multiuse-webchat', maxMb: 10, maxProfileMb: 5, rooms: [], current: null, isAdmin: false,
+    me: null, appName: 'multiuse-chat', maxMb: 10, maxProfileMb: 5, rooms: [], current: null, isAdmin: false,
     notificationPrefs: { rooms: [], mentions: true }, notificationServiceWorker: null,
     data: Object.create(null), // slug -> { msgs, users, hasMore, loaded, loading, unread }
     pending: null, previewUrl: null, sending: false, socket: null,
@@ -1414,6 +1414,7 @@
   window.addEventListener('dragover', (e) => e.preventDefault());
   window.addEventListener('drop', (e) => {
     e.preventDefault();
+    if (e.target.closest?.('#frost-panel')) return;
     const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
     if (f) setPending(f);
   });
@@ -1443,6 +1444,7 @@
       state.isAdmin = !!me.isAdmin;
       state.gifConfig = me.gifs || {};
       window.ChatGifs?.configure(state.gifConfig);
+      window.ChatBackgrounds?.configure(state.me.id);
       for (const r of me.rooms) state.data[r.slug] = { msgs: [], users: [], usersLoaded: false, hasMore: false, loaded: false, loading: false, unread: 0 };
       els.brand.textContent = me.appName;
       els.meName.textContent = displayName(me.user);

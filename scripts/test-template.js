@@ -101,6 +101,38 @@ async function verifyUI() {
     await page.waitForSelector('#admin-open');
     await page.waitForSelector('.empty');
     assert.equal(await page.locator('#brand').textContent(), appName);
+    await page.click('#frost-open');
+    assert.equal(await page.inputValue('#frost-range'), '16');
+    await page.press('#frost-range', 'End');
+    assert.equal(await page.textContent('#frost-value'), '40 px');
+    await page.reload();
+    await page.click('#frost-open');
+    assert.equal(await page.inputValue('#frost-range'), '40');
+    assert.match(await page.locator('.chat').evaluate(el => getComputedStyle(el).backdropFilter), /blur\(40px\)/);
+    await page.click('#frost-reset');
+    assert.equal(await page.textContent('#frost-value'), '16 px');
+    const swatches = page.locator('#wall-list');
+    await swatches.getByText('Dusk').click();
+    await page.click('#wall-remove');
+    assert.equal(await swatches.getByText('Dusk').count(), 0);
+    await page.click('#wall-restore');
+    await swatches.getByText('Dusk').waitFor();
+    const png = await page.screenshot({clip: {x: 0, y: 0, width: 90, height: 90}});
+    await page.setInputFiles('#wall-file', { name: 'test.png', mimeType: 'image/png', buffer: png });
+    await swatches.locator('[aria-pressed="true"]').filter({hasText: 'Photo 1'}).waitFor();
+    await page.reload();
+    await page.click('#frost-open');
+    await swatches.locator('[aria-pressed="true"]').filter({hasText: 'Photo 1'}).waitFor();
+    assert.match(await page.locator('body').evaluate(el => getComputedStyle(el).backgroundImage), /blob:/);
+    page.once('dialog', dialog => dialog.accept());
+    await page.click('#wall-remove');
+    await swatches.getByText('Photo 1').waitFor({state: 'detached'});
+    assert.equal(await swatches.locator('[aria-pressed="true"]').textContent(), 'Lagoon');
+    await page.reload();
+    await page.click('#frost-open');
+    await swatches.getByText('Lagoon').waitFor();
+    assert.equal(await swatches.getByText('Photo 1').count(), 0);
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
     await page.click('#admin-open');
     await page.waitForSelector('#admin-users .admin-card');
     await page.click('#admin-close');
@@ -117,6 +149,19 @@ async function verifyUI() {
     await member.fill('#password',password);
     await member.click('#submit');
     await member.waitForSelector('#mobile-room-toggle');
+    await member.click('.theme-track');
+    await member.click('#frost-open');
+    const pane = await member.locator('#frost-panel').boundingBox();
+    assert(pane && pane.x >= 0 && pane.x + pane.width <= member.viewportSize().width);
+    assert(pane.y >= 0 && pane.y + pane.height <= member.viewportSize().height);
+    await member.getByRole('button', {name:'Plain', exact:true}).click();
+    assert(await member.locator('#wall-remove').isDisabled());
+    await member.press('#frost-range', 'Home');
+    assert.equal(await member.textContent('#frost-value'), '0 px');
+    await member.click('#frost-reset');
+    await member.press('#frost-range', 'Escape');
+    await member.waitForSelector('#frost-panel', { state: 'hidden' });
+    await member.click('.theme-track');
     await member.click('#mobile-room-toggle');
     await member.waitForSelector('#rooms .room');
     assert.equal(await member.locator('#rooms .room').count(),1);
@@ -169,7 +214,7 @@ async function verifyUI() {
       assert.equal(await app.locator('html').getAttribute('lang'),'en');
     }
     assert.deepEqual(errors,[]);
-    console.log('PASS desktop and mobile, onboarding, live chat, permissions, reactions, replies, pins, members and voice notes');
+    console.log('PASS Frosted Glass UI, desktop and mobile, onboarding, live chat, permissions, reactions, replies, pins, members and voice notes');
   } finally { await browser.close(); }
 }
 

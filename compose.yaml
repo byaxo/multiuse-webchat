@@ -20,7 +20,7 @@ services:
     ports:
       - "127.0.0.1:${PORT:-3000}:3000"
     environment:
-      APP_NAME: ${APP_NAME:-multiuse-webchat}
+      APP_NAME: ${APP_NAME:-multiuse-chat}
       BIND_HOST: 0.0.0.0
       DB_KEY_FILE: /run/secrets/sqlite.key
       ALLOW_REGISTER: "${ALLOW_REGISTER:-false}"

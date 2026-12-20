@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#12203a">
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
-  <title>multiuse-webchat</title>
-  <script src="/theme.js"></script>
-  <link rel="stylesheet" href="/style.css">
+  <title>multiuse-chat</title>
+  <script src="/theme.js?v=2.0"></script>
+  <link rel="stylesheet" href="/style.css?v=2.0">
   <link rel="stylesheet" href="/voice.css">
 </head>
 <body>
@@ -20,7 +20,7 @@
         alt=""
         class="side-brand-logo"
       >
-      <span id="brand">multiuse-webchat</span>
+      <span id="brand">multiuse-chat</span>
     </div>
     <button type="button" class="mobile-room-toggle" id="mobile-room-toggle" aria-expanded="false" aria-controls="rooms">
       <span class="mobile-room-icon" id="mobile-room-icon" aria-hidden="true">💬</span>
@@ -49,6 +49,11 @@
           <button type="button" class="icon-btn notification-open" id="notification-open" aria-label="Notification settings" title="Notifications">🔔</button>
           <button type="button" class="icon-btn toolbar-button" id="members-open" aria-label="View members" title="Members" aria-controls="members-panel" aria-expanded="false">
             <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="7.5" r="4"/><path d="M4.5 21v-1.6a6 6 0 0 1 6-6h3a6 6 0 0 1 6 6V21"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="frost-open" aria-label="Background and blur" title="Background and blur" popovertarget="frost-panel">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+              <path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/>
+            </svg>
           </button>
           <label class="theme-switch" title="Switch between light and dark mode">
             <input id="theme-toggle" type="checkbox" role="switch" aria-label="Dark mode">
@@ -244,11 +249,35 @@
     <header class="admin-head"><h2 id="pins-title">Pinned messages</h2><button class="icon-btn" type="button" id="pins-close" aria-label="Close pinned messages">✕</button></header>
     <div id="pins-list" class="pins-list"></div>
   </dialog>
+  <section id="frost-panel" popover aria-label="Background and blur">
+    <div class="frost-line">
+      <strong>Backgrounds</strong>
+      <button type="button" id="wall-add" class="wall-link" disabled>+ Add image</button>
+      <input type="file" id="wall-file" accept="image/jpeg,image/png,image/webp" hidden>
+    </div>
+    <div id="wall-list" role="group" aria-label="Choose a background"></div>
+    <div class="wall-actions">
+      <button type="button" id="wall-remove" class="wall-link" disabled>Remove selected</button>
+      <button type="button" id="wall-restore" class="wall-link" hidden>Restore presets</button>
+    </div>
+    <p id="wall-help">JPG, PNG or WebP up to 8 MB. Saved in this browser only.</p>
+    <p id="wall-status" role="status"></p>
+    <div class="frost-line blur-controls">
+      <label id="frost-title" for="frost-range">Background blur</label>
+      <output for="frost-range" id="frost-value"></output>
+    </div>
+    <input type="range" min="0" max="40" step="1" value="16" id="frost-range">
+    <div class="frost-line frost-footer">
+      <button type="button" id="frost-reset">Reset</button>
+      <button type="button" popovertarget="frost-panel" popovertargetaction="hide">Done</button>
+    </div>
+  </section>
+  <script src="/backgrounds.js?v=2.0"></script>
   <script src="/gifs.js"></script>
   <script src="/socket.io/socket.io.js"></script>
   <script src="/members.js"></script>
   <script src="/voice-format.js"></script>
   <script src="/voice.js"></script>
-  <script src="/app.js"></script>
+  <script src="/app.js?v=2.0"></script>
 </body>
 </html>

@@ -36,7 +36,7 @@ jobs:
           docker compose run --rm --no-deps -T chat node scripts/encrypt-db.js | grep -q 'Already encrypted'
           docker compose up --build --wait --wait-timeout 120
           curl --fail http://127.0.0.1:3000/healthz
-          curl --fail --silent http://127.0.0.1:3000/api/config | node -e "const c=JSON.parse(require('fs').readFileSync(0)); if(c.allowRegister !== false || c.appName !== 'multiuse-webchat') process.exit(1)"
+          curl --fail --silent http://127.0.0.1:3000/api/config | node -e "const c=JSON.parse(require('fs').readFileSync(0)); if(c.allowRegister !== false || c.appName !== 'multiuse-chat') process.exit(1)"
           docker compose exec -T chat sh -ec 'test -r "$DB_KEY_FILE" && test ! -w "$DB_KEY_FILE"'
           docker compose exec -T chat sh -ec 'test "$(id -u)" != 0 && test -w /data && test ! -w /app && grep -Eq "^CapEff:[[:space:]]+0+$" /proc/self/status && grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/self/status'
           docker compose exec -T chat node scripts/setup.js | grep -q 'Already initialized'

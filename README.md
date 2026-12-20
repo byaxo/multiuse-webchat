@@ -2,7 +2,7 @@
   <img src="public/logo.svg" width="72" height="72" alt="">
 </p>
 
-<h1 align="center">multiuse-webchat</h1>
+<h1 align="center">multiuse-chat</h1>
 
 <p align="center">
   <a href="#english">English</a> ·
@@ -14,7 +14,7 @@
 
 ## English
 
-**multiuse-webchat** is a chat app you can host on your own server for a group of friends, a club or a small team. It runs in a browser on desktop and mobile. A single Node.js process handles the chat and keeps the message history in SQLite.
+**multiuse-chat** is a chat app you can host on your own server for a group of friends, a club or a small team. It runs in a browser on desktop and mobile. A single Node.js process handles the chat and keeps the message history in SQLite.
 
 The conversation in the screenshot is an example. A fresh install starts with one admin account and four empty channels.
 
@@ -130,7 +130,7 @@ The [example configuration](.env.example) lists the available settings. Keep `.e
 
 | Setting | Default | What it controls |
 | --- | --- | --- |
-| `APP_NAME` | `multiuse-webchat` | Name on the sign-in page, in the sidebar and in the browser tab |
+| `APP_NAME` | `multiuse-chat` | Name on the sign-in page, in the sidebar and in the browser tab |
 | `PORT` | `3000` | Port on the host |
 | `ALLOW_REGISTER` | `false` | Whether visitors can create accounts |
 | `INVITE_CODE` | Empty | Reusable registration code |
@@ -141,7 +141,9 @@ The [example configuration](.env.example) lists the available settings. Keep `.e
 | `GIPHY_API_KEY` | Empty | Optional [GIPHY browser key](https://developers.giphy.com/docs/api/) visible to signed-in users |
 | `TRUST_PROXY` | `false` | Number of trusted proxy hops, if any |
 
-To change the look, replace the [logo](public/logo.svg) or edit the colors in [style.css](public/style.css). The interface has light and dark themes.
+To change the look, replace the [logo](public/logo.svg) or edit the colors in [style.css](public/style.css). Frosted Glass UI takes inspiration from Apple’s Liquid Glass. Use the sliders icon beside the light and dark mode switch to adjust the background blur from 0 to 40 px. Your browser remembers the setting. **Reset** brings it back to 16 px.
+
+Choose one of five presets or **Plain**. **Add image** saves a copy of a JPG, PNG or WebP (up to 8 MB) in this browser for your account. You can keep up to 12 photos. **Remove selected** deletes the local copy of a photo or hides a preset. **Restore presets** brings back hidden presets. Photos stay on this device and disappear if you clear the site’s storage.
 
 Edit [rooms.json](rooms.json) before the first start. After that, manage channels in **Admin**. Disabling a channel keeps its history but clears access grants. Deleting it erases the history. If General is unavailable, new members join the first active channel, if there is one.
 
@@ -161,7 +163,7 @@ Run `npm ci` and `npm test` to test with temporary databases. To check desktop a
 
 ## Español
 
-**multiuse-webchat** es un chat que puedes alojar en tu propio servidor para hablar con tu grupo de amigos, tu asociación o tu equipo de trabajo. Funciona en el navegador, tanto en el móvil como en el ordenador. Todo el chat se ejecuta en un único proceso de Node.js y el historial se guarda en SQLite.
+**multiuse-chat** es un chat que puedes alojar en tu propio servidor para hablar con tu grupo de amigos, tu asociación o tu equipo de trabajo. Funciona en el navegador, tanto en el móvil como en el ordenador. Todo el chat se ejecuta en un único proceso de Node.js y el historial se guarda en SQLite.
 
 La conversación de la captura es ficticia. Al instalar el chat tendrás una cuenta de administrador y cuatro canales vacíos.
 
@@ -277,7 +279,7 @@ El [archivo de ejemplo](.env.example) recoge los ajustes disponibles. Mantén `.
 
 | Variable | Valor por defecto | Para qué sirve |
 | --- | --- | --- |
-| `APP_NAME` | `multiuse-webchat` | Nombre que aparece al iniciar sesión, en la barra lateral y en la pestaña del navegador |
+| `APP_NAME` | `multiuse-chat` | Nombre que aparece al iniciar sesión, en la barra lateral y en la pestaña del navegador |
 | `PORT` | `3000` | Puerto del equipo anfitrión |
 | `ALLOW_REGISTER` | `false` | Permite que los visitantes creen cuentas |
 | `INVITE_CODE` | Vacío | Código reutilizable para registrarse |
@@ -288,7 +290,9 @@ El [archivo de ejemplo](.env.example) recoge los ajustes disponibles. Mantén `.
 | `GIPHY_API_KEY` | Vacío | [Clave de GIPHY para el navegador](https://developers.giphy.com/docs/api/), opcional y visible para quienes hayan iniciado sesión |
 | `TRUST_PROXY` | `false` | Número de proxies de confianza por los que pasa cada petición |
 
-Para personalizar la interfaz, sustituye el [logotipo](public/logo.svg) o edita los colores en [style.css](public/style.css). Hay un tema claro y otro oscuro.
+Para personalizar la interfaz, sustituye el [logotipo](public/logo.svg) o edita los colores en [style.css](public/style.css). Frosted Glass UI se inspira en Liquid Glass de Apple. Pulsa el icono de los deslizadores junto al interruptor de tema claro y oscuro para ajustar el desenfoque del fondo entre 0 y 40 px. El navegador recuerda tu elección. Con **Reset** vuelves a los 16 px iniciales.
+
+Elige uno de los cinco fondos predeterminados o **Plain** para un fondo liso. **Add image** guarda una copia de una imagen JPG, PNG o WebP de hasta 8 MB en este navegador para tu cuenta. Puedes guardar hasta 12 fotos. **Remove selected** elimina la copia local de la foto u oculta el fondo predeterminado. **Restore presets** recupera los fondos ocultos. Las fotos se quedan en este dispositivo y se pierden si borras los datos del sitio.
 
 Puedes editar [rooms.json](rooms.json) antes del primer arranque. A partir de entonces, gestiona los canales desde **Admin**. Desactivar un canal conserva el historial y retira los permisos de acceso. Eliminarlo borra el historial. Si General no está disponible, los nuevos miembros entran en el primer canal activo, si lo hay.
 
@@ -308,7 +312,7 @@ Ejecuta `npm ci` y `npm test` para hacer las pruebas con bases de datos temporal
 
 ## Català
 
-**multiuse-webchat** és un xat que pots allotjar al teu servidor per parlar amb la colla, amb la gent de l’associació o amb l’equip de feina. Funciona al navegador, tant al mòbil com a l’ordinador. Un sol procés de Node.js gestiona el xat i desa l’historial a SQLite.
+**multiuse-chat** és un xat que pots allotjar al teu servidor per parlar amb la colla, amb la gent de l’associació o amb l’equip de feina. Funciona al navegador, tant al mòbil com a l’ordinador. Un sol procés de Node.js gestiona el xat i desa l’historial a SQLite.
 
 La conversa de la captura és un exemple. Quan instal·lis el xat, hi trobaràs un compte d’administrador i quatre canals buits.
 
@@ -424,7 +428,7 @@ El [fitxer d’exemple](.env.example) recull els paràmetres disponibles. Manté
 
 | Variable | Valor per defecte | Per a què serveix |
 | --- | --- | --- |
-| `APP_NAME` | `multiuse-webchat` | Nom que es mostra en iniciar la sessió, a la barra lateral i a la pestanya del navegador |
+| `APP_NAME` | `multiuse-chat` | Nom que es mostra en iniciar la sessió, a la barra lateral i a la pestanya del navegador |
 | `PORT` | `3000` | Port de l’equip amfitrió |
 | `ALLOW_REGISTER` | `false` | Permet que els visitants creïn comptes |
 | `INVITE_CODE` | Buit | Codi reutilitzable per registrar-se |
@@ -435,7 +439,9 @@ El [fitxer d’exemple](.env.example) recull els paràmetres disponibles. Manté
 | `GIPHY_API_KEY` | Buit | [Clau de GIPHY per al navegador](https://developers.giphy.com/docs/api/), opcional i visible per a qui hagi iniciat la sessió |
 | `TRUST_PROXY` | `false` | Nombre de servidors intermediaris de confiança pels quals passa cada petició |
 
-Pots substituir el [logotip](public/logo.svg) o editar els colors a [style.css](public/style.css). La interfície té un tema clar i un de fosc.
+Pots substituir el [logotip](public/logo.svg) o editar els colors a [style.css](public/style.css). La interfície Frosted Glass UI s’inspira en el disseny Liquid Glass d’Apple. Prem la icona dels controls lliscants al costat de l’interruptor del tema clar i fosc per ajustar el desenfocament del fons entre 0 i 40 px. El navegador recorda la teva tria. Amb **Reset** tornes als 16 px inicials.
+
+Tria un dels cinc fons predeterminats o **Plain** per tenir un fons llis. **Add image** desa una còpia d’una imatge JPG, PNG o WebP de fins a 8 MB en aquest navegador per al teu compte. Hi pots desar fins a 12 fotos. **Remove selected** elimina la còpia local de la foto o amaga el fons predeterminat. **Restore presets** recupera els fons amagats. Les fotos es queden en aquest dispositiu i es perden si esborres les dades del lloc.
 
 Pots editar [rooms.json](rooms.json) abans de la primera arrencada. A partir d’aleshores, gestiona els canals des d’**Admin**. Si desactives un canal, es conserva l’historial i es retiren els permisos d’accés. Si l’elimines, se n’esborra l’historial. Si General no està disponible, els nous membres entren al primer canal actiu, si n’hi ha algun.
 

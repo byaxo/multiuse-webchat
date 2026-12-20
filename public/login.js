@@ -4,7 +4,7 @@
   const form = $('#form'), errorEl = $('#error'), submit = $('#submit');
   const password = $('#password'), inviteWrap = $('#invite-wrap');
   let mode = 'login';
-  let cfg = { allowRegister: false, needsInvite: false, appName: 'multiuse-webchat' };
+  let cfg = { allowRegister: false, needsInvite: false, appName: 'multiuse-chat' };
 
   function setMode(next) {
     mode = next;

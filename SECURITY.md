@@ -1,6 +1,6 @@
 # Security and deployment
 
-This guide covers v1.1. Follow the [installation guide](README.md) for a new community. Keep the application private until the first administrator has changed the temporary password.
+This guide covers v2.0. Follow the [installation guide](README.md) for a new community. Keep the application private until the first administrator has changed the temporary password.
 
 ## What the defaults protect
 
