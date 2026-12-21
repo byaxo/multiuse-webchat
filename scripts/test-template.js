@@ -108,7 +108,10 @@ async function verifyUI() {
     await page.reload();
     await page.click('#frost-open');
     assert.equal(await page.inputValue('#frost-range'), '40');
-    assert.match(await page.locator('.chat').evaluate(el => getComputedStyle(el).backdropFilter), /blur\(40px\)/);
+    assert.match(await page.locator('.chat').evaluate(el => {
+      const layer = getComputedStyle(el, '::before');
+      return layer.content === 'none' ? getComputedStyle(el).backdropFilter : layer.filter;
+    }), /blur\(40px\)/);
     await page.click('#frost-reset');
     assert.equal(await page.textContent('#frost-value'), '16 px');
     const swatches = page.locator('#wall-list');
@@ -209,6 +212,39 @@ async function verifyUI() {
     await member.click('#voice-send');
     await page.click('#messages .voice-toggle');
     await page.waitForSelector('#messages .is-playing');
+    await page.click('#messages .is-playing .voice-toggle');
+    // Test a long conversation without generating traffic or touching real history.
+    let historyRequests = 0;
+    const now = Date.now();
+    await page.route('**/api/rooms/*/messages?*', route => {
+      historyRequests++;
+      const before = Number(new URL(route.request().url()).searchParams.get('before')) || 251;
+      const messages = Array.from({ length: 50 }, (_, index) => {
+        const id = before - 50 + index;
+        return { id, room: 'general', ts: now - (251 - id) * 1000, text: 'Row ' + id,
+          user: { id: id % 2 + 5, username: 'User' + (id % 2), color: '#667788' } };
+      });
+      return route.fulfill({ json: { messages, hasMore: before > 51 } });
+    });
+    await page.reload();
+    const feed = page.locator('#messages');
+    const latest = feed.locator('[data-message-id="250"]');
+    await latest.waitFor();
+    for (let i = 1; i <= 4; i++) {
+      await feed.evaluate(el => { el.scrollTop = 0; });
+      await page.waitForFunction(count => document.querySelectorAll('#messages .history-page').length >= count, 4 * (i + 1));
+    }
+    await feed.evaluate(el => { el.scrollTop = 0; });
+    const oldest = feed.locator('[data-message-id="1"]');
+    await oldest.waitFor();
+    await latest.waitFor({state:'detached'});
+    assert(await feed.locator('.row').count() < 80);
+    await feed.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await latest.waitFor();
+    await oldest.waitFor({state:'detached'});
+    await feed.evaluate(el => { el.scrollTop = 0; });
+    await oldest.waitFor();
+    assert.equal(historyRequests, 5);
     for (const app of [page,member]) {
       assert(await app.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       assert.equal(await app.locator('html').getAttribute('lang'),'en');

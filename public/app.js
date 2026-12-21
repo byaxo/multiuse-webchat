@@ -81,7 +81,8 @@
     if (dayKey(ts) === dayKey(yesterday)) return 'Yesterday';
     return new Date(ts).toLocaleDateString('en-US', { weekday: 'long', day: 'numeric', month: 'long' });
   }
-  const timeLabel = (ts) => new Date(ts).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+  const messageTime = new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit' });
+  const timeLabel = (ts) => messageTime.format(ts);
   const displayName = (user) => user.displayName || user.username;
 
   function makeAvatar(user) {
@@ -89,7 +90,8 @@
     a.type = 'button'; a.className = 'avatar avatar-button';
     a.setAttribute('aria-label', `View profile for ${user.username}`);
     if (user.avatar) {
-      const img = document.createElement('img'); img.src = user.avatar; img.alt = ''; a.appendChild(img);
+      const img = document.createElement('img');
+      img.loading = 'lazy'; img.decoding = 'async'; img.src = user.avatar; img.alt = ''; a.appendChild(img);
     } else a.textContent = user.username.charAt(0).toUpperCase();
     a.style.background = user.color;
     a.title = user.username;
@@ -142,6 +144,8 @@
   };
 
   /* Message rendering */
+  const mediaSizes = new WeakMap();
+  const gifSources = new WeakMap();
   function buildMessageEl(m, prev) {
     const frag = document.createDocumentFragment();
     if (!prev || dayKey(prev.ts) !== dayKey(m.ts)) {
@@ -156,6 +160,7 @@
     const row = document.createElement('div');
     row.className = `row ${own ? 'own' : 'other'}${grouped ? '' : ' first'}`;
     row.dataset.messageId = String(m.id);
+    row.id = 'message-' + m.id;
 
     if (!own) {
       if (grouped) {
@@ -180,8 +185,11 @@
       quote.textContent = `↪ ${displayName(m.replyTo.user)}: ${quotedText}`;
       quote.setAttribute('aria-label', `Reply to ${m.replyTo.user.username}: ${quotedText}`);
       quote.addEventListener('click', () => {
-        const target = els.list.querySelector(`[data-message-id="${m.replyTo.id}"]`);
-        if (target) { target.scrollIntoView({ block: 'center', behavior: 'smooth' }); target.classList.add('reply-target'); setTimeout(() => target.classList.remove('reply-target'), 1200); }
+        const page = pageById.get(m.replyTo.id);
+        const distant = page && !page.element.firstChild;
+        if (distant) showPage(page);
+        const target = document.getElementById('message-' + m.replyTo.id);
+        if (target) { target.scrollIntoView({ block: 'center', behavior: distant ? 'instant' : 'smooth' }); target.classList.add('reply-target'); setTimeout(() => target.classList.remove('reply-target'), 1200); }
       });
       bubble.appendChild(quote);
     }
@@ -196,11 +204,32 @@
     } else if (m.image || m.gifId) {
       const img = document.createElement('img');
       img.className = 'pic';
+      img.decoding = 'async';
+      img.loading = 'lazy';
       img.alt = `Image sent by ${m.user.username}`;
-      img.addEventListener('load', () => { img.classList.add('ok'); if (stick) scrollBottom(); });
+      const size = mediaSizes.get(m);
+      if (size) {
+        img.style.aspectRatio = size.ratio;
+        img.style.width = size.width + 'px';
+        img.classList.add('ok');
+      }
+      img.addEventListener('load', () => {
+        if (img.naturalHeight) {
+          const ratio = img.naturalWidth / img.naturalHeight;
+          mediaSizes.set(m, { ratio, width: Math.min(img.naturalWidth, 340 * ratio) });
+        }
+        img.classList.add('ok');
+        if (stick && img.isConnected) scheduleScroll();
+      }, { once: true });
       img.addEventListener('click', () => { if (img.src) openLightbox(img.src); });
       if (m.image) img.src = m.image;
-      else renderGifImage(img, m.gifId);
+      else if (gifSources.has(m)) {
+        img.addEventListener('error', () => { gifSources.delete(m); renderGifImage(img, m.gifId); }, { once: true });
+        img.src = gifSources.get(m);
+      } else {
+        img.addEventListener('load', () => gifSources.set(m, img.src), { once: true });
+        renderGifImage(img, m.gifId);
+      }
       bubble.appendChild(img);
     }
     if (!m.deleted && m.text) {
@@ -209,6 +238,14 @@
       appendText(t, m.text);
       bubble.appendChild(t);
     }
+    bubble.appendChild(messageActions(m));
+    appendMenuButton(bubble, m, row, own);
+    row.appendChild(bubble);
+    frag.appendChild(row);
+    return frag;
+  }
+
+  function messageActions(m) {
     const actions = document.createElement('div');
     actions.className = 'message-actions';
     const time = document.createElement('time');
@@ -229,13 +266,32 @@
       people.setAttribute('aria-label', `Who reacted with ${reaction.emoji}`); people.title = `See who reacted with ${reaction.emoji}`;
       people.addEventListener('click', () => showHeartUsers(m.id, reaction.emoji)); actions.appendChild(people);
     }
-    bubble.appendChild(actions);
+    return actions;
+  }
 
+  let activeMenu = null;
+  function appendMenuButton(bubble, m, row, own) {
     const more = document.createElement('button');
     more.type = 'button'; more.className = 'message-more'; more.textContent = '⋯';
     more.setAttribute('aria-label', 'More message options'); more.setAttribute('aria-haspopup', 'menu');
+    const menuWrap = document.createElement('div'); menuWrap.className = 'message-menu-wrap';
+    menuWrap.appendChild(more);
+    bubble.appendChild(menuWrap);
+    more.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const closing = activeMenu && messageMenuOrigins.get(activeMenu) === menuWrap;
+      closeMessageMenus();
+      if (closing) return;
+      const menu = createMessageMenu(m, own);
+      messageMenuOrigins.set(menu, menuWrap);
+      more.setAttribute('aria-controls', menu.id);
+      activeMenu = menu;
+      openMessageMenu(menu, more, row);
+    });
+  }
+
+  function createMessageMenu(m, own) {
     const menu = document.createElement('div'); menu.id = `message-menu-${m.id}`; menu.className = 'message-menu'; menu.setAttribute('role', 'menu'); menu.hidden = true;
-    more.setAttribute('aria-controls', menu.id);
     function menuItem(label, action) {
       const item = document.createElement('button'); item.type = 'button'; item.setAttribute('role', 'menuitem'); item.textContent = label;
       item.addEventListener('click', (e) => { e.stopPropagation(); closeMessageMenu(menu); action(item); });
@@ -248,33 +304,21 @@
       if (own || state.isAdmin) menuItem('Delete message', (button) => deleteMessage(m.id, button));
     }
     if (state.isAdmin) menuItem('Delete permanently', (button) => deletePermanently(m.id, button));
-    more.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (!menu.hidden) { closeMessageMenu(menu); return; }
-      closeMessageMenus();
-      openMessageMenu(menu, more, row);
-    });
-    const menuWrap = document.createElement('div'); menuWrap.className = 'message-menu-wrap';
-    messageMenuOrigins.set(menu, menuWrap);
-    menuWrap.append(more, menu); bubble.appendChild(menuWrap);
-
-    row.appendChild(bubble);
-    frag.appendChild(row);
-    return frag;
+    return menu;
   }
 
   function closeMessageMenu(menu) {
-    menu.hidden = true;
-    const origin = messageMenuOrigins.get(menu);
-    if (origin && menu.parentElement !== origin) origin.appendChild(menu);
-    menu.classList.remove('menu-portal');
-    menu.removeAttribute('style');
-    const more = origin && origin.querySelector('.message-more');
-    if (more) more.setAttribute('aria-expanded', 'false');
+    if (activeMenu === menu) activeMenu = null;
+    const more = messageMenuOrigins.get(menu)?.querySelector('.message-more');
+    if (more) {
+      more.setAttribute('aria-expanded', 'false');
+      more.removeAttribute('aria-controls');
+    }
+    menu.remove();
   }
 
   function closeMessageMenus() {
-    document.querySelectorAll('.message-menu:not([hidden])').forEach(closeMessageMenu);
+    if (activeMenu) closeMessageMenu(activeMenu);
   }
 
   function openMessageMenu(menu, more, row) {
@@ -318,8 +362,82 @@
   });
   window.addEventListener('resize', closeMessageMenus);
 
-  function renderList() {
+  // Keep the messages in the room cache. Only nearby batches need live DOM nodes.
+  const pageSize = 16;
+  const pages = new Map();
+  const pageById = new Map();
+  let firstPage, lastPage;
+  function showPage(page) {
+    if (page.element.firstChild) return;
+    const batch = document.createDocumentFragment();
+    let prev = page.previous;
+    for (const message of page.items) {
+      batch.appendChild(buildMessageEl(message, prev));
+      prev = message;
+    }
+    page.element.style.height = '';
+    page.element.appendChild(batch);
+  }
+
+  const pageObserver = new IntersectionObserver(entries => {
+    const changes = [];
+    for (const entry of entries) {
+      const page = pages.get(entry.target);
+      if (!page || entry.isIntersecting === !!entry.target.firstChild) continue;
+      changes.push({ page, show: entry.isIntersecting, height: entry.target.getBoundingClientRect().height });
+    }
+    const atEnd = changes.some(change => change.show) && nearBottom(2);
+    for (const { page, show, height } of changes) {
+      if (show) showPage(page);
+      else {
+        const element = page.element;
+        if (activeMenu && element.contains(messageMenuOrigins.get(activeMenu))) closeMessageMenus();
+        element.style.height = height + 'px';
+        element.replaceChildren();
+      }
+    }
+    if (atEnd) { stick = true; scrollBottom(); }
+  }, { root: els.list, rootMargin: '800px 0px' });
+
+  function resetPages() {
+    pageObserver.disconnect();
+    pages.clear();
+    pageById.clear();
+    firstPage = lastPage = null;
     closeMessageMenus();
+    cancelAnimationFrame(scrollFrame);
+    scrollFrame = 0;
+    followOwnMessage = false;
+  }
+
+  function createPage(items, previous, visible) {
+    const element = document.createElement('div');
+    element.className = 'history-page';
+    const page = { element, items, previous };
+    pages.set(element, page);
+    for (const message of items) pageById.set(message.id, page);
+    if (visible) showPage(page);
+    else element.style.height = (items.length * 84) + 'px';
+    pageObserver.observe(element);
+    return page;
+  }
+
+  function appendLatest(message, prev, follow) {
+    if (!lastPage || lastPage.items.length === pageSize) {
+      lastPage = createPage([message], prev, follow);
+      els.list.appendChild(lastPage.element);
+    } else {
+      lastPage.items.push(message);
+      pageById.set(message.id, lastPage);
+      const element = lastPage.element;
+      if (element.firstChild) element.appendChild(buildMessageEl(message, prev));
+      else if (follow) showPage(lastPage);
+      else element.style.height = (parseFloat(element.style.height) + 84) + 'px';
+    }
+  }
+
+  function renderList() {
+    resetPages();
     const d = state.data[state.current];
     els.list.textContent = '';
     if (!d) return;
@@ -337,19 +455,34 @@
       b.addEventListener('click', loadOlder);
       frag.appendChild(b);
     }
-    let prev = null;
-    for (const m of d.msgs) { frag.appendChild(buildMessageEl(m, prev)); prev = m; }
+    for (let i = 0; i < d.msgs.length; i += pageSize) {
+      const items = d.msgs.slice(i, i + pageSize);
+      lastPage = createPage(items, d.msgs[i - 1], i + pageSize * 2 >= d.msgs.length);
+      if (!firstPage) firstPage = lastPage;
+      frag.appendChild(lastPage.element);
+    }
     els.list.appendChild(frag);
   }
 
   const scrollBottom = () => { els.list.scrollTop = els.list.scrollHeight; };
-  const nearBottom = () => els.list.scrollHeight - els.list.scrollTop - els.list.clientHeight < 140;
+  let scrollFrame = 0, followOwnMessage = false;
+  function scheduleScroll(own = false) {
+    if (own) followOwnMessage = true;
+    if (scrollFrame) return;
+    scrollFrame = requestAnimationFrame(() => {
+      scrollFrame = 0;
+      if (followOwnMessage) stick = true;
+      followOwnMessage = false;
+      if (stick) scrollBottom();
+    });
+  }
+  const nearBottom = (distance = 140) => els.list.scrollHeight - els.list.scrollTop - els.list.clientHeight < distance;
 
   els.list.addEventListener('scroll', () => {
     closeMessageMenus();
     stick = nearBottom();
     if (els.list.scrollTop < 60) loadOlder();
-  });
+  }, { passive: true });
 
   /* Channels */
   function updateTitle() {
@@ -439,6 +572,7 @@
     if (!d.usersLoaded) loadRoomUsers(slug);
 
     if (!d.loaded) {
+      resetPages();
       els.list.textContent = '';
       const loading = document.createElement('div');
       loading.className = 'empty'; loading.textContent = 'Loading…';
@@ -465,16 +599,36 @@
     const d = state.data[slug];
     if (!d || !d.loaded || !d.hasMore || d.loading || !d.msgs.length) return;
     d.loading = true;
-    const prevHeight = els.list.scrollHeight;
-    const prevTop = els.list.scrollTop;
     try {
-      const { messages, hasMore } = await fetchMessages(slug, d.msgs[0].id);
-      d.msgs = merge(messages, d.msgs);
-      d.hasMore = hasMore;
-      if (state.current === slug) {
-        renderList();
-        els.list.scrollTop = els.list.scrollHeight - prevHeight + prevTop;
+      const before = d.msgs[0].id;
+      const { messages, hasMore } = await fetchMessages(slug, before);
+      if (d.msgs[0]?.id !== before || state.data[slug] !== d) return;
+      const older = messages.filter(message => message.id < before);
+      d.hasMore = hasMore && older.length > 0;
+      d.msgs = older.concat(d.msgs);
+      if (state.current !== slug) return;
+      if (!firstPage) { renderList(); return; }
+      const top = els.list.scrollTop;
+      const height = els.list.scrollHeight;
+      if (!d.hasMore) els.list.querySelector('.load-more')?.remove();
+      if (older.length) {
+        const batch = document.createDocumentFragment();
+        const boundary = firstPage;
+        for (let i = 0; i < older.length; i += pageSize) {
+          const next = createPage(older.slice(i, i + pageSize), older[i - 1], i + pageSize * 2 >= older.length);
+          if (!i) firstPage = next;
+          batch.appendChild(next.element);
+        }
+        boundary.previous = older[older.length - 1];
+        const first = boundary.element.querySelector('.row');
+        if (first) {
+          if (activeMenu && first.contains(messageMenuOrigins.get(activeMenu))) closeMessageMenus();
+          if (first.previousElementSibling?.classList.contains('day')) first.previousElementSibling.remove();
+          first.replaceWith(buildMessageEl(boundary.items[0], boundary.previous));
+        }
+        boundary.element.before(batch);
       }
+      els.list.scrollTop = top + els.list.scrollHeight - height;
     } catch (e) {
       toast(e.message);
     } finally {
@@ -486,7 +640,7 @@
   function onMessage(m) {
     const d = state.data[m.room];
     if (!d) return;
-    if (d.msgs.some((x) => x.id === m.id)) return;
+    if (d.msgs.length && d.msgs[d.msgs.length - 1].id >= m.id && d.msgs.some(x => x.id === m.id)) return;
     maybeNotify(m);
     const prev = d.msgs[d.msgs.length - 1];
     d.msgs.push(m);
@@ -494,8 +648,8 @@
     if (m.room === state.current) {
       if (!d.loaded) return;
       const follow = stick || mine;
-      if (!prev) renderList(); else els.list.appendChild(buildMessageEl(m, prev));
-      if (follow) { stick = true; scrollBottom(); }
+      if (!prev) renderList(); else appendLatest(m, prev, follow);
+      if (follow) { stick = true; scheduleScroll(mine); }
     } else if (!mine) {
       d.unread++;
       renderRoomsNav();
@@ -575,20 +729,45 @@
     }
   }
 
+  function refreshRow(messages, index) {
+    const message = messages[index];
+    const row = document.getElementById('message-' + message.id);
+    if (!row) return;
+    if (activeMenu && row.contains(messageMenuOrigins.get(activeMenu))) closeMessageMenus();
+    // The existing day separator stays in place.
+    row.replaceWith(buildMessageEl(message, messages[index - 1]).lastElementChild);
+  }
+
   function updateCachedMessage(update) {
     if (update.deleted) {
       voice.removed(update.id);
       if (state.replyTo?.id === update.id) clearReply();
       if (els.pinsDialog.open) loadPins();
     }
-    for (const d of Object.values(state.data)) {
-      const m = d.msgs.find((x) => x.id === update.id);
-      if (m) Object.assign(m, update);
-      if (update.deleted) for (const item of d.msgs) {
-        if (item.replyTo?.id === update.id) item.replyTo = { id: update.id, user: update.user, deleted: true };
+    const current = state.data[state.current];
+    const rooms = update.room ? [state.data[update.room]] : Object.values(state.data);
+    for (const d of rooms) {
+      if (!d) continue;
+      const index = d.msgs.findIndex(message => message.id === update.id);
+      const message = d.msgs[index];
+      if (message) {
+        Object.assign(message, update);
+        if (current === d) {
+          if (update.deleted) refreshRow(d.msgs, index);
+          else {
+            const row = document.getElementById('message-' + message.id);
+            if (row && update.pinned !== undefined && activeMenu && row.contains(messageMenuOrigins.get(activeMenu))) closeMessageMenus();
+            row?.querySelector('.message-actions')?.replaceWith(messageActions(message));
+          }
+        }
       }
+      if (update.deleted) d.msgs.forEach((item, i) => {
+        if (item.replyTo?.id !== update.id) return;
+        item.replyTo = { id: update.id, user: update.user, deleted: true };
+        if (current === d) refreshRow(d.msgs, i);
+      });
+      if (current === d && stick && (message || update.deleted)) scheduleScroll();
     }
-    if (state.current && state.data[state.current].msgs.some((m) => m.id === update.id)) renderList();
   }
 
   function applyProfile(profile) {
@@ -597,17 +776,15 @@
       els.meName.textContent = displayName(state.me);
       renderOwnAvatar();
     }
-    let changed = false;
     for (const d of Object.values(state.data)) {
-      for (const message of d.msgs) {
-        if (message.user.id === profile.id) {
-          Object.assign(message.user, profile);
-          changed = true;
-        }
-        if (message.replyTo?.user.id === profile.id) { Object.assign(message.replyTo.user, profile); changed = true; }
-      }
+      d.msgs.forEach((message, index) => {
+        const author = message.user.id === profile.id;
+        const quoted = message.replyTo?.user.id === profile.id;
+        if (author) Object.assign(message.user, profile);
+        if (quoted) Object.assign(message.replyTo.user, profile);
+        if ((author || quoted) && d === state.data[state.current]) refreshRow(d.msgs, index);
+      });
     }
-    if (changed && state.current) renderList();
   }
 
   function messageSummary(message) {
@@ -695,6 +872,7 @@
   }
 
   function closeMentionSuggestions() {
+    if (!state.mentionToken && els.mentionSuggestions.hidden) return;
     state.mentionToken = null;
     els.mentionSuggestions.hidden = true;
     els.mentionSuggestions.textContent = '';
@@ -818,7 +996,6 @@
         const m = d.msgs.find((x) => x.id === id);
         if (m) { m.hearts = result.count; m.heartedByMe = result.active; }
       }
-      if (state.current && state.data[state.current].msgs.some((m) => m.id === id)) renderList();
     } catch (e) { toast(e.message); }
     finally { button.disabled = false; }
   }
@@ -976,7 +1153,7 @@
     if (els.notificationDialog.open) await loadNotificationPreferences();
     setChatEnabled(me.rooms.length > 0);
     if (me.rooms.length) await selectRoom(state.current || me.rooms[0].slug);
-    else { members.report(); els.title.textContent = 'No channels'; els.desc.textContent = ''; els.list.textContent = 'No channels available.'; }
+    else { resetPages(); members.report(); els.title.textContent = 'No channels'; els.desc.textContent = ''; els.list.textContent = 'No channels available.'; }
     members.refresh();
   }
 
@@ -1003,6 +1180,7 @@
     els.maintenanceToggle.textContent = maintenance.enabled ? 'Disable maintenance' : 'Enable maintenance';
     document.body.classList.toggle('has-maintenance-banner', maintenance.enabled);
     if (maintenance.enabled && !state.isAdmin) {
+      resetPages();
       members.block();
       closeMessageMenus(); document.querySelectorAll('dialog[open]').forEach((dialog) => dialog.close());
       stopTyping(); clearReply(); clearPending(); state.data = Object.create(null); state.rooms = []; state.current = null;
@@ -1101,13 +1279,15 @@
     if (gifImageFlush) return;
     gifImageFlush = true;
     Promise.resolve().then(async () => {
-      const entries = [...gifImageQueue.entries()]; gifImageQueue.clear(); gifImageFlush = false;
+      const entries = [...gifImageQueue.entries()].filter(([, images]) => images.some(img => img.isConnected));
+      gifImageQueue.clear(); gifImageFlush = false;
       for (let start = 0; start < entries.length; start += 100) {
         const group = entries.slice(start, start + 100);
         try {
           const gifs = await window.ChatGifs.resolveMany(group.map(([gifId]) => gifId));
+          const byId = new Map(gifs.map(gif => [gif.id, gif]));
           for (const [gifId, images] of group) {
-            const gif = gifs.find((entry) => entry.id === gifId);
+            const gif = byId.get(gifId);
             for (const target of images) { if (gif) target.src = gif.url; else { target.alt = 'GIF unavailable'; target.classList.add('ok'); } }
           }
         } catch {
@@ -1307,7 +1487,6 @@
         m.hearts = update.hearts;
         if (update.changedBy === state.me.id) m.heartedByMe = update.active;
       }
-      if (state.current && state.data[state.current].msgs.some((m) => m.id === update.id)) renderList();
     });
     socket.on('members-changed', ({ active }) => {
       els.presence.textContent = active + ' online';
@@ -1319,7 +1498,9 @@
   }
 
   /* Sending messages */
+  const nativeSizing = CSS.supports('field-sizing', 'content');
   function autosize() {
+    if (nativeSizing) return;
     els.input.style.height = 'auto';
     els.input.style.height = `${Math.min(els.input.scrollHeight, 140)}px`;
   }

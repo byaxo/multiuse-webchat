@@ -1,6 +1,6 @@
 {
   "name": "multiuse-chat",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "private": true,
   "description": "Self-hosted real-time chat for small communities, friends and teams.",
   "main": "server.js",
