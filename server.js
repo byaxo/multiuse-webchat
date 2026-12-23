@@ -278,7 +278,10 @@ app.get('/api/me', auth.requireUser, (req, res) => {
   const maintenance = db.getMaintenance();
   if (req.user.mustChangePassword) return res.json({ appName: config.appName, minPasswordLength: config.minPasswordLength, user: req.user, rooms: [], gifs: { enabled: false } });
   const admin = isAdmin(req.user);
-  res.json({ appName: config.appName, minPasswordLength: config.minPasswordLength, user: { ...db.getProfile(req.user.id), mustChangePassword: req.user.mustChangePassword }, rooms: maintenance.enabled && !admin ? [] : admin ? db.getRooms() : db.getRoomsForUser(req.user.id), maintenance, gifs: !maintenance.enabled || admin ? gifs.getClientConfig() : { enabled: false }, maxUploadMb: config.maxUploadMb, maxProfileImageMb: config.maxProfileImageMb, isAdmin: admin });
+  const unread = db.getUnread(req.user.id);
+  const rooms = (maintenance.enabled && !admin ? [] : admin ? db.getRooms() : db.getRoomsForUser(req.user.id))
+    .map((room) => ({ ...room, ...unread.get(room.slug) }));
+  res.json({ appName: config.appName, minPasswordLength: config.minPasswordLength, user: { ...db.getProfile(req.user.id), mustChangePassword: req.user.mustChangePassword }, rooms, maintenance, emojis: !maintenance.enabled || admin ? db.listCustomEmojis() : [], gifs: !maintenance.enabled || admin ? gifs.getClientConfig() : { enabled: false }, maxUploadMb: config.maxUploadMb, maxProfileImageMb: config.maxProfileImageMb, isAdmin: admin });
 });
 app.get('/api/gifs/config', auth.requireUser, (req, res) => {
   res.setHeader('Cache-Control', 'no-store'); res.json(gifs.getClientConfig());
@@ -599,10 +602,78 @@ function accessibleMessage(req, allowDeleted = false) {
   return message;
 }
 
+/* Custom emoji */
+const CUSTOM_EMOJI_RE = /^[a-z][a-z0-9_]{1,31}$/;
+const MAX_CUSTOM_EMOJIS = 200;
+const MAX_CUSTOM_EMOJI_KB = 512;
+function normalizeReaction(value) {
+  const custom = typeof value === 'string' && value.match(/^:([a-z][a-z0-9_]{1,31}):$/);
+  if (custom) return db.hasCustomEmoji(custom[1]) ? value : null;
+  return normalizeEmoji(value);
+}
+
+const customEmojiUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_CUSTOM_EMOJI_KB * 1024, files: 1, fields: 1, fieldSize: 200 },
+}).single('image');
+
+app.get('/api/emojis', auth.requireUser, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ emojis: db.listCustomEmojis() });
+});
+app.get('/uploads/emojis/:file', auth.requireUser, (req, res) => {
+  if (!/^[a-f0-9]{32}\.(jpg|png|gif|webp)$/.test(req.params.file) || !db.customEmojiFileExists(req.params.file)) return res.status(404).end();
+  res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+  res.sendFile(req.params.file, { root: db.uploadsDir }, (e) => {
+    if (e && !res.headersSent) res.status(404).end();
+  });
+});
+app.post('/api/admin/emojis', auth.requireUser, requireAdmin, limitUploads, (req, res) => {
+  customEmojiUpload(req, res, async (err) => {
+    let pending = null;
+    try {
+      if (err?.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: `The image exceeds the ${MAX_CUSTOM_EMOJI_KB} KB limit` });
+      if (err) return res.status(400).json({ error: 'Could not read the image' });
+      const name = req.body?.name;
+      if (typeof name !== 'string' || !CUSTOM_EMOJI_RE.test(name)) {
+        return res.status(400).json({ error: 'Use 2–32 lowercase letters, digits or underscores for the name, starting with a letter' });
+      }
+      if (!req.file) return res.status(400).json({ error: 'Image required' });
+      const ext = detectImage(req.file.buffer);
+      if (!ext) return res.status(415).json({ error: 'Unsupported format. Choose JPG, PNG, GIF or WebP' });
+      if (db.hasCustomEmoji(name)) return res.status(409).json({ error: 'That emoji name is already in use' });
+      if (db.listCustomEmojis().length >= MAX_CUSTOM_EMOJIS) return res.status(400).json({ error: `You can add up to ${MAX_CUSTOM_EMOJIS} custom emoji` });
+      const file = `${crypto.randomBytes(16).toString('hex')}.${ext}`;
+      pending = file;
+      await fs.promises.writeFile(path.join(db.uploadsDir, file), req.file.buffer);
+      assertLiveRequest(req);
+      db.addCustomEmoji(name, file);
+      pending = null;
+      const emojis = db.listCustomEmojis();
+      io.emit('emojis-changed', { emojis });
+      res.status(201).json({ emojis });
+    } catch (e) {
+      if (String(e.code).startsWith('SQLITE_CONSTRAINT')) return res.status(409).json({ error: 'That emoji name is already in use' });
+      if (!e.status) console.error('custom emoji:', e);
+      res.status(e.status || 500).json({ error: e.status ? e.message : 'Could not save the emoji' });
+    } finally {
+      if (pending) await removeAttachment(pending);
+    }
+  });
+});
+app.delete('/api/admin/emojis/:name', auth.requireUser, requireAdmin, async (req, res) => {
+  const file = db.deleteCustomEmoji(req.params.name);
+  if (!file) return res.status(404).json({ error: 'Emoji not found' });
+  const emojis = db.listCustomEmojis();
+  io.emit('emojis-changed', { emojis });
+  await removeAttachment(file);
+  res.json({ emojis });
+});
+
 app.post('/api/messages/:id/reactions', auth.requireUser, (req, res) => {
   const message = accessibleMessage(req);
   if (!message) return res.status(404).json({ error: 'Message not found' });
-  const emoji = normalizeEmoji(req.body?.emoji);
+  const emoji = normalizeReaction(req.body?.emoji);
   if (!emoji) return res.status(400).json({ error: 'Invalid emoji' });
   if (auth.limits.reactionUser.blocked(req.user.id)) return res.status(429).json({ error: 'Too many reactions. Please wait a moment.' });
   auth.limits.reactionUser.hit(req.user.id);
@@ -613,7 +684,7 @@ app.post('/api/messages/:id/reactions', auth.requireUser, (req, res) => {
 app.get('/api/messages/:id/reactions', auth.requireUser, (req, res) => {
   const message = accessibleMessage(req);
   if (!message) return res.status(404).json({ error: 'Message not found' });
-  const emoji = normalizeEmoji(req.query.emoji);
+  const emoji = normalizeReaction(req.query.emoji);
   if (!emoji) return res.status(400).json({ error: 'Invalid emoji' });
   res.setHeader('Cache-Control', 'no-store');
   res.json({ users: db.listReactionUsers(message.id, emoji) });
@@ -932,6 +1003,16 @@ io.on('connection', (socket) => {
   socket.use((packet, next) => {
     if (!db.getSession(socket.data.hash)) return socket.disconnect(true);
     next();
+  });
+  // This person has seen the channel up to that message. Their other devices update the count.
+  socket.on('read', (payload) => {
+    if (db.getMaintenance().enabled && !isAdmin(socket.data.user)) return;
+    const room = db.getRoom(payload?.room);
+    const id = payload?.id;
+    if (!room || !Number.isSafeInteger(id) || id < 1) return;
+    if (!isAdmin(socket.data.user) && !db.hasRoomAccess(socket.data.user.id, room.slug)) return;
+    if (!db.markRead(socket.data.user.id, room.id, id)) return;
+    socket.to(`user:${socket.data.user.id}`).emit('room-read', { room: room.slug, ...db.getUnread(socket.data.user.id).get(room.slug) });
   });
   socket.on('typing', (payload) => {
     if (db.getMaintenance().enabled && !isAdmin(socket.data.user)) return;

@@ -9,7 +9,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <title>multiuse-chat</title>
   <script src="/theme.js?v=2.0"></script>
-  <link rel="stylesheet" href="/style.css?v=2.0.1">
+  <link rel="stylesheet" href="/style.css?v=2.2">
   <link rel="stylesheet" href="/voice.css">
 </head>
 <body>
@@ -90,6 +90,9 @@
         </button>
         <input type="file" id="file" accept="image/jpeg,image/png,image/gif,image/webp" hidden>
         <button type="button" class="icon-btn toolbar-button gif-open" id="gifs-open" aria-label="Search GIFs" title="Search GIFs">GIF</button>
+        <button type="button" class="icon-btn toolbar-button" id="emojis-open" aria-label="Choose an emoji" title="Choose an emoji" aria-controls="emoji-dialog" aria-expanded="false">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 14.2a4.6 4.6 0 0 0 8 0M9 9.3v.4M15 9.3v.4"/></svg>
+        </button>
         <textarea id="input" rows="1" maxlength="2000" placeholder="Write a message" aria-label="Message" aria-autocomplete="list" aria-controls="mention-suggestions" aria-expanded="false"></textarea>
         <button type="button" class="icon-btn" id="voice-start" aria-label="Record voice note" title="Record voice note (up to 2 min)">
           <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><rect x="8.5" y="2" width="7" height="13" rx="3.5"/><path d="M5 10.5v1a7 7 0 0 0 14 0v-1M12 18.5V22M9 22h6"/></svg>
@@ -140,6 +143,16 @@
         <h3>Maintenance</h3>
         <p id="admin-maintenance-status"></p>
         <button type="button" class="profile-action" id="maintenance-toggle">Enable maintenance</button>
+      </section>
+      <section class="admin-section emoji-controls">
+        <h3>Custom emoji</h3>
+        <form id="custom-emoji-form" class="room-form">
+          <label>Image<input type="file" name="image" required accept="image/jpeg,image/png,image/gif,image/webp"></label>
+          <label>Name<input name="name" required pattern="[a-z][a-z0-9_]{1,31}" maxlength="32" placeholder="party_cat" autocapitalize="none" autocomplete="off" title="2–32 lowercase letters, digits or underscores, starting with a letter"></label>
+          <small class="wide">JPG, PNG, GIF or WebP up to 512 KB. Square images look best. Animated images are supported.</small>
+          <button type="submit" class="btn-primary">Add emoji</button>
+        </form>
+        <div id="admin-emojis" class="admin-emojis"></div>
       </section>
       <section class="admin-section">
         <h3>Create channel</h3>
@@ -231,7 +244,7 @@
     <header class="admin-head"><h2 id="emoji-title">React with an emoji</h2><button class="icon-btn" type="button" id="emoji-close" aria-label="Close emoji picker">✕</button></header>
     <div class="picker-body">
       <label class="field">Search emoji<input id="emoji-search" type="search" placeholder="Name or emoji"></label>
-      <label class="field">Category<select id="emoji-category"><option value="">All</option></select></label>
+      <label class="field">Category<select id="emoji-category"><option value="">All</option><option value="custom">Custom</option></select></label>
       <div id="emoji-grid" class="emoji-grid"></div>
       <button type="button" class="profile-action" id="emoji-more" hidden>Show more</button>
       <p class="picker-status" id="emoji-status" role="status"></p>
@@ -280,6 +293,6 @@
   <script src="/members.js"></script>
   <script src="/voice-format.js"></script>
   <script src="/voice.js"></script>
-  <script src="/app.js?v=2.1"></script>
+  <script src="/app.js?v=2.2"></script>
 </body>
 </html>

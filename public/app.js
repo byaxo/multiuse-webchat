@@ -29,18 +29,19 @@
     displayName: $('#profile-display-name'), maintenanceBanner: $('#maintenance-banner'), maintenanceToggle: $('#maintenance-toggle'), maintenanceStatus: $('#admin-maintenance-status'),
     pinsOpen: $('#pins-open'), pinsDialog: $('#pins-dialog'), pinsClose: $('#pins-close'), pinsList: $('#pins-list'),
     emojiDialog: $('#emoji-dialog'), emojiClose: $('#emoji-close'), emojiSearch: $('#emoji-search'), emojiCategory: $('#emoji-category'), emojiGrid: $('#emoji-grid'), emojiMore: $('#emoji-more'), emojiStatus: $('#emoji-status'),
+    emojiTitle: $('#emoji-title'), emojisOpen: $('#emojis-open'), customEmojiForm: $('#custom-emoji-form'), adminEmojis: $('#admin-emojis'),
     gifsOpen: $('#gifs-open'), gifsDialog: $('#gifs-dialog'), gifsClose: $('#gifs-close'), gifsForm: $('#gifs-form'), gifsSearch: $('#gifs-search'), gifsGrid: $('#gifs-grid'), gifsMore: $('#gifs-more'), gifsStatus: $('#gifs-status'),
   };
 
   const state = {
     me: null, appName: 'multiuse-chat', maxMb: 10, maxProfileMb: 5, rooms: [], current: null, isAdmin: false,
     notificationPrefs: { rooms: [], mentions: true }, notificationServiceWorker: null, pushKey: null, pushReady: false,
-    data: Object.create(null), // slug -> { msgs, users, hasMore, loaded, loading, unread }
+    data: Object.create(null), // slug -> { msgs, users, hasMore, loaded, loading, unread, firstUnread, newFrom, readSent }
     pending: null, previewUrl: null, sending: false, socket: null,
     profileFile: null, profilePreviewUrl: null, removeProfilePhoto: false,
     replyTo: null, typingByRoom: Object.create(null), typingTimers: {}, typingActive: false, typingTimer: null,
     mentionToken: null,
-    maintenance: { enabled: false }, emojis: null, emojiMessage: null, emojiLimit: 160, gifConfig: {}, gifQuery: '', gifOffset: 0, gifRequest: 0, gifsLoading: false,
+    maintenance: { enabled: false }, emojis: null, customEmojis: new Map(), emojiMessage: null, emojiLimit: 160, gifConfig: {}, gifQuery: '', gifOffset: 0, gifRequest: 0, gifsLoading: false,
   };
   let stick = true; // Keep the feed at the bottom while reading the latest messages.
   const coarse = window.matchMedia('(pointer: coarse)').matches;
@@ -107,13 +108,73 @@
     els.meAvatar.style.background = state.me.color;
   }
 
+  /* Custom emoji */
+  function customEmojiImage(name) {
+    const img = document.createElement('img');
+    img.className = 'custom-emoji'; img.src = state.customEmojis.get(name);
+    img.alt = `:${name}:`; img.title = `:${name}:`; img.decoding = 'async';
+    return img;
+  }
+
+  // Show :name: as its image. Unknown names stay as text.
+  function appendEmojiText(el, text) {
+    const re = /:([a-z][a-z0-9_]{1,31}):/g;
+    let last = 0, m;
+    while ((m = re.exec(text))) {
+      if (!state.customEmojis.has(m[1])) { re.lastIndex--; continue; }
+      el.append(text.slice(last, m.index), customEmojiImage(m[1]));
+      last = re.lastIndex;
+    }
+    el.append(text.slice(last));
+  }
+
+  function applyCustomEmojis(list) {
+    const next = new Map(list.map(({ name, url }) => [name, url]));
+    const changed = [...new Set([...state.customEmojis.keys(), ...next.keys()])]
+      .filter((name) => state.customEmojis.get(name) !== next.get(name)).map((name) => `:${name}:`);
+    state.customEmojis = next;
+    if (!changed.length) return;
+    const uses = (text) => changed.some((token) => (text || '').includes(token));
+    for (const [slug, d] of Object.entries(state.data)) {
+      d.msgs.forEach((message, index) => {
+        const reacted = (message.reactions || []).some((reaction) => changed.includes(reaction.emoji));
+        if (reacted) message.reactions = message.reactions.filter(({ emoji }) => !changed.includes(emoji) || next.has(emoji.slice(1, -1)));
+        if (slug === state.current && (reacted || uses(message.text) || uses(message.replyTo?.text))) refreshRow(d.msgs, index);
+      });
+    }
+    if (stick) scheduleScroll();
+    if (els.emojiDialog.open) renderEmojis();
+    if (els.adminDialog.open) renderAdminEmojis();
+    if (els.pinsDialog.open) loadPins();
+  }
+
+  function renderAdminEmojis() {
+    els.adminEmojis.textContent = '';
+    if (!state.customEmojis.size) {
+      const empty = document.createElement('small'); empty.textContent = 'No custom emoji yet.';
+      els.adminEmojis.appendChild(empty);
+    }
+    for (const name of state.customEmojis.keys()) {
+      const card = document.createElement('div'); card.className = 'admin-card admin-emoji';
+      const label = document.createElement('span'); label.textContent = `:${name}:`;
+      const remove = adminButton('Delete', async (button) => {
+        if (!confirm(`Delete :${name}:? Messages that use it will show its name and its reactions will be removed.`)) return;
+        button.disabled = true;
+        try { applyCustomEmojis((await adminRequest(`/api/admin/emojis/${name}`, 'DELETE')).emojis); }
+        catch (e) { toast(e.message); button.disabled = false; }
+      }, 'admin-danger-button');
+      remove.setAttribute('aria-label', `Delete the ${name} emoji`);
+      card.append(customEmojiImage(name), label, remove); els.adminEmojis.appendChild(card);
+    }
+  }
+
   // Build links and mentions with text nodes, never HTML strings.
   function appendText(el, text) {
     const re = /https?:\/\/[^\s<>"']+|@"([A-Za-z0-9_.-]{3,20})"|@everyone\b/gi;
     let last = 0, m;
     while ((m = re.exec(text))) {
       if (m[1] || /^@everyone$/i.test(m[0])) {
-        el.append(text.slice(last, m.index));
+        appendEmojiText(el, text.slice(last, m.index));
         const mention = document.createElement('span');
         const label = m[1] ? `@${m[1]}` : '@everyone';
         mention.className = 'mention'; mention.textContent = label;
@@ -126,14 +187,14 @@
       const trail = url.match(/[.,;:!?)\]]+$/);
       if (trail) url = url.slice(0, -trail[0].length);
       if (url.length <= 8) continue;
-      el.append(text.slice(last, m.index));
+      appendEmojiText(el, text.slice(last, m.index));
       const a = document.createElement('a');
       a.href = url; a.textContent = url; a.target = '_blank'; a.rel = 'noopener noreferrer nofollow';
       el.append(a);
       last = m.index + url.length;
       re.lastIndex = last;
     }
-    el.append(text.slice(last));
+    appendEmojiText(el, text.slice(last));
   }
 
   const merge = (a, b) => {
@@ -153,6 +214,11 @@
       d.className = 'day';
       d.textContent = dayLabel(m.ts);
       frag.appendChild(d);
+    }
+    if (state.data[m.room]?.newFrom === m.id) {
+      const line = document.createElement('div');
+      line.className = 'new-line'; line.textContent = 'New messages';
+      frag.appendChild(line);
     }
     const own = m.user.id === state.me.id;
     const grouped = prev && prev.user.id === m.user.id && dayKey(prev.ts) === dayKey(m.ts) && m.ts - prev.ts < 5 * 60 * 1000;
@@ -182,7 +248,8 @@
       const quote = document.createElement('button');
       quote.type = 'button'; quote.className = 'reply-quote';
       const quotedText = messageSummary(m.replyTo);
-      quote.textContent = `↪ ${displayName(m.replyTo.user)}: ${quotedText}`;
+      quote.append(`↪ ${displayName(m.replyTo.user)}: `);
+      appendEmojiText(quote, quotedText);
       quote.setAttribute('aria-label', `Reply to ${m.replyTo.user.username}: ${quotedText}`);
       quote.addEventListener('click', () => {
         const page = pageById.get(m.replyTo.id);
@@ -257,7 +324,7 @@
     }
     if (!m.deleted) for (const reaction of (m.reactions || [])) {
       const count = document.createElement('button');
-      count.type = 'button'; count.className = 'heart-count reaction-count'; count.textContent = `${reaction.emoji} ${reaction.count}`;
+      count.type = 'button'; count.className = 'heart-count reaction-count'; appendEmojiText(count, `${reaction.emoji} ${reaction.count}`);
       count.setAttribute('aria-label', `Toggle ${reaction.emoji} (${reaction.count}). Use the people button to see who reacted.`);
       count.setAttribute('aria-pressed', String((reaction.userIds || []).includes(state.me.id)));
       count.addEventListener('click', () => toggleReaction(m.id, reaction.emoji, count));
@@ -533,8 +600,8 @@
     }
   });
 
-  async function fetchMessages(slug, before) {
-    const q = new URLSearchParams({ limit: '50' });
+  async function fetchMessages(slug, before, limit = 50) {
+    const q = new URLSearchParams({ limit: String(limit) });
     if (before) q.set('before', String(before));
     return api(`/api/rooms/${encodeURIComponent(slug)}/messages?${q}`);
   }
@@ -550,9 +617,68 @@
     } catch { /* Retry when entering the channel. */ }
   }
 
+  /* Unread messages */
+  function setNewLine(d, id) {
+    d.newFrom = id;
+    els.list.querySelectorAll('.new-line').forEach((line) => line.remove());
+  }
+
+  function scrollToNewLine(d) {
+    const page = pageById.get(d.newFrom);
+    if (!page) return false;
+    showPage(page);
+    // scrollIntoView would also move the page containers, not just the feed.
+    const line = els.list.querySelector('.new-line');
+    if (line) els.list.scrollTop += line.getBoundingClientRect().top - els.list.getBoundingClientRect().top - 56;
+    stick = nearBottom();
+    return true;
+  }
+
+  // Load history back to the first unread message, with a limit so months are never fetched at once.
+  async function loadBackTo(slug, d, id) {
+    if (d.loading) return;
+    d.loading = true;
+    try {
+      for (let i = 0; i < 5 && d.hasMore && d.msgs.length && d.msgs[0].id > id; i++) {
+        const { messages, hasMore } = await fetchMessages(slug, d.msgs[0].id, 100);
+        d.msgs = merge(messages, d.msgs); d.hasMore = hasMore && messages.length > 0;
+      }
+    } catch { /* Keep what is already loaded. */ }
+    finally { d.loading = false; }
+  }
+
+  let readTimer = null;
+  function sendRead() {
+    clearTimeout(readTimer); readTimer = null;
+    const slug = state.current, d = state.data[slug];
+    const last = d?.loaded && !d.unread && d.msgs[d.msgs.length - 1];
+    if (!last || last.id <= (d.readSent || 0) || !state.socket?.connected) return;
+    d.readSent = last.id;
+    state.socket.emit('read', { room: slug, id: last.id });
+  }
+  // The channel that is open and visible counts as read.
+  function markRead() {
+    const d = state.data[state.current];
+    if (!d || document.hidden) return;
+    if (d.unread) { d.unread = 0; renderRoomsNav(); updateTitle(); }
+    if (!readTimer) readTimer = setTimeout(sendRead, 400);
+  }
+  document.addEventListener('visibilitychange', () => {
+    const d = state.data[state.current];
+    if (document.hidden) { if (readTimer) sendRead(); return; }
+    if (d?.unread && d.loaded && stick) scrollToNewLine(d);
+    markRead();
+  });
+  window.addEventListener('pagehide', () => { if (readTimer) sendRead(); });
+
   async function selectRoom(slug) {
     const d = state.data[slug];
     if (!d) return;
+    if (readTimer) sendRead();
+    const entering = state.current !== slug;
+    if (entering && state.data[state.current]) state.data[state.current].newFrom = null;
+    if (d.unread) d.newFrom = d.firstUnread;
+    else if (entering) d.newFrom = null;
     stopTyping();
     if (state.current && state.current !== slug) { voice.leave(); clearReply(); }
     closeMentionSuggestions();
@@ -561,7 +687,7 @@
     renderTyping();
     els.rooms.classList.remove('mobile-open');
     els.mobileRoomToggle.setAttribute('aria-expanded', 'false');
-    d.unread = 0;
+    if (!document.hidden) d.unread = 0;
     try { history.replaceState(null, '', `#${slug}`); localStorage.setItem('multiuse-webchat:lastRoom', slug); } catch { /* Storage unavailable */ }
     const room = state.rooms.find((r) => r.slug === slug);
     els.title.textContent = `${room.icon} ${room.name}`;
@@ -587,10 +713,16 @@
         return;
       }
     }
+    if (entering && d.newFrom) await loadBackTo(slug, d, d.newFrom);
     if (state.current !== slug) return;
     renderList();
     stick = true;
     scrollBottom();
+    if (entering && d.newFrom && scrollToNewLine(d)) {
+      // Nearby blocks change height as they render. Position the line once more.
+      requestAnimationFrame(() => requestAnimationFrame(() => { if (state.current === slug) scrollToNewLine(d); }));
+    }
+    markRead();
     if (!coarse) els.input.focus();
   }
 
@@ -623,7 +755,7 @@
         const first = boundary.element.querySelector('.row');
         if (first) {
           if (activeMenu && first.contains(messageMenuOrigins.get(activeMenu))) closeMessageMenus();
-          if (first.previousElementSibling?.classList.contains('day')) first.previousElementSibling.remove();
+          while (first.previousElementSibling) first.previousElementSibling.remove(); // Date and new messages line
           first.replaceWith(buildMessageEl(boundary.items[0], boundary.previous));
         }
         boundary.element.before(batch);
@@ -645,15 +777,19 @@
     const prev = d.msgs[d.msgs.length - 1];
     d.msgs.push(m);
     const mine = m.user.id === state.me.id;
-    if (m.room === state.current) {
+    const here = m.room === state.current;
+    if (!mine && (!here || document.hidden)) {
+      if (!d.unread) { d.firstUnread = m.id; if (here) setNewLine(d, m.id); }
+      d.unread++;
+      renderRoomsNav();
+      updateTitle();
+    } else if (mine && here && d.newFrom) setNewLine(d, null);
+    if (here) {
       if (!d.loaded) return;
       const follow = stick || mine;
       if (!prev) renderList(); else appendLatest(m, prev, follow);
       if (follow) { stick = true; scheduleScroll(mine); }
-    } else if (!mine) {
-      d.unread++;
-      renderRoomsNav();
-      updateTitle();
+      markRead();
     }
   }
 
@@ -769,6 +905,16 @@
 
   // Fetch messages missed during the connection gap.
   async function resync() {
+    let unread = new Map();
+    try { unread = new Map((await api('/api/me')).rooms.map((room) => [room.slug, room])); } catch { /* Retry later. */ }
+    for (const [slug, d] of Object.entries(state.data)) {
+      const room = unread.get(slug);
+      if (!room) continue;
+      d.readSent = 0;
+      d.unread = room.unread || 0; d.firstUnread = room.firstUnread || null;
+      if (slug === state.current && d.unread) d.newFrom = d.firstUnread;
+    }
+    renderRoomsNav(); updateTitle();
     for (const slug of Object.keys(state.data)) {
       const d = state.data[slug];
       if (!d.loaded) continue;
@@ -780,7 +926,7 @@
         } else {
           d.msgs = merge(d.msgs, messages);
         }
-        if (slug === state.current) { renderList(); if (stick) scrollBottom(); }
+        if (slug === state.current) { renderList(); if (stick) scrollBottom(); markRead(); }
       } catch { /* Retry on the next connection. */ }
     }
   }
@@ -852,7 +998,8 @@
     const text = messageSummary(message);
     state.replyTo = { id: message.id, username: message.user.username, text: text.slice(0, 180) };
     els.replyPreviewUser.textContent = displayName(message.user);
-    els.replyPreviewText.textContent = `: ${state.replyTo.text}`;
+    els.replyPreviewText.textContent = '';
+    appendEmojiText(els.replyPreviewText, `: ${state.replyTo.text}`);
     els.replyPreview.hidden = false;
     els.input.focus();
   }
@@ -879,7 +1026,7 @@
         const avatar = document.createElement('span'); avatar.className = 'avatar'; avatar.style.background = user.color;
         avatar.textContent = user.username.charAt(0).toUpperCase();
         const name = document.createElement('span'); name.textContent = `${displayName(user)} (@${user.username})`;
-        const heart = document.createElement('span'); heart.textContent = emoji; heart.setAttribute('aria-hidden', 'true');
+        const heart = document.createElement('span'); appendEmojiText(heart, emoji); heart.setAttribute('aria-hidden', 'true');
         item.append(avatar, name, heart); els.heartUsers.appendChild(item);
       }
       els.heartsDialog.showModal();
@@ -1200,7 +1347,7 @@
   async function refreshRooms() {
     const me = await api('/api/me'); state.rooms = me.rooms;
     const data = Object.create(null);
-    for (const room of me.rooms) data[room.slug] = state.data[room.slug] || { msgs: [], users: [], usersLoaded: false, loaded: false, hasMore: false, loading: false, unread: 0 };
+    for (const room of me.rooms) data[room.slug] = state.data[room.slug] || { msgs: [], users: [], usersLoaded: false, loaded: false, hasMore: false, loading: false, unread: room.unread || 0, firstUnread: room.firstUnread || null };
     state.data = data;
     const allowedSlugs = new Set(me.rooms.map((room) => room.slug));
     state.notificationPrefs.rooms = state.notificationPrefs.rooms.filter((slug) => allowedSlugs.has(slug));
@@ -1214,7 +1361,7 @@
   }
 
   function setChatEnabled(enabled) {
-    for (const control of [els.input, els.send, els.attach, els.gifsOpen, els.pinsOpen, $('#voice-start')]) control.disabled = !enabled;
+    for (const control of [els.input, els.send, els.attach, els.gifsOpen, els.emojisOpen, els.pinsOpen, $('#voice-start')]) control.disabled = !enabled;
     if (!enabled) voice.leave();
   }
 
@@ -1298,30 +1445,75 @@
     catch (e) { toast(e.message); } finally { if (button) button.disabled = false; }
   }
 
-  async function openEmojiPicker(id) {
+  // With an id, react to that message. Without one, insert emoji into the composer.
+  async function openEmojiPicker(id = null) {
+    if (els.emojiDialog.open) els.emojiDialog.close();
+    const composing = id === null;
     state.emojiMessage = id; state.emojiLimit = 160; els.emojiSearch.value = '';
-    els.emojiDialog.showModal(); els.emojiStatus.textContent = 'Loading emoji…';
+    els.emojiTitle.textContent = composing ? 'Choose an emoji' : 'React with an emoji';
+    els.emojiDialog.classList.toggle('emoji-compose', composing);
+    els.emojisOpen.setAttribute('aria-expanded', String(composing));
+    if (composing) {
+      placeEmojiPanel();
+      els.emojiDialog.show();
+      if (!coarse) els.emojiSearch.focus();
+    } else els.emojiDialog.showModal();
+    els.emojiStatus.textContent = 'Loading emoji…';
     try {
       if (!state.emojis) {
         const response = await fetch('/emoji-data.json'); if (!response.ok) throw new Error('Could not load the emoji catalog');
         state.emojis = await response.json();
         for (const category of new Set(state.emojis.map((entry) => entry.category))) { const option = document.createElement('option'); option.value = category; option.textContent = category; els.emojiCategory.appendChild(option); }
       }
+      if (!els.emojiDialog.open) return;
       renderEmojis();
     } catch (e) { els.emojiStatus.textContent = e.message; }
   }
   function renderEmojis() {
     if (!state.emojis) return;
     const query = els.emojiSearch.value.trim().toLocaleLowerCase(); const category = els.emojiCategory.value;
-    const matches = state.emojis.filter((entry) => (!category || entry.category === category) && (!query || `${entry.emoji} ${entry.name} ${entry.keywords || ''}`.toLocaleLowerCase().includes(query)));
+    const custom = [...state.customEmojis.keys()].map((name) => ({ name, custom: true, emoji: `:${name}:`, category: 'custom' }));
+    const matches = [...custom, ...state.emojis].filter((entry) => (!category || entry.category === category) && (!query || `${entry.emoji} ${entry.name} ${entry.keywords || ''}`.toLocaleLowerCase().includes(query)));
     els.emojiGrid.textContent = '';
     for (const entry of matches.slice(0, state.emojiLimit)) {
-      const button = document.createElement('button'); button.type = 'button'; button.className = 'emoji-option'; button.textContent = entry.emoji; button.title = entry.name; button.setAttribute('aria-label', entry.name);
-      button.addEventListener('click', () => { const id = state.emojiMessage; els.emojiDialog.close(); toggleReaction(id, entry.emoji); }); els.emojiGrid.appendChild(button);
+      const button = document.createElement('button'); button.type = 'button'; button.className = 'emoji-option'; if (entry.custom) button.append(customEmojiImage(entry.name)); else button.textContent = entry.emoji; button.title = entry.name; button.setAttribute('aria-label', entry.name);
+      button.addEventListener('click', () => { const id = state.emojiMessage; if (id === null) return insertEmoji(entry.emoji); els.emojiDialog.close(); toggleReaction(id, entry.emoji); }); els.emojiGrid.appendChild(button);
     }
-    els.emojiMore.hidden = matches.length <= state.emojiLimit; els.emojiStatus.textContent = `${matches.length} emoji. Appearance depends on device support.`;
+    els.emojiMore.hidden = matches.length <= state.emojiLimit;
+    els.emojiStatus.textContent = !matches.length ? 'No emoji found.' : state.emojiMessage === null ? '' : `${matches.length} emoji. Appearance depends on device support.`;
   }
-  els.emojiClose.addEventListener('click', () => els.emojiDialog.close());
+  function placeEmojiPanel() {
+    const composer = els.composer.getBoundingClientRect();
+    els.emojiDialog.style.setProperty('--panel-left', `${composer.left}px`);
+    els.emojiDialog.style.setProperty('--panel-width', `${composer.width}px`);
+    els.emojiDialog.style.setProperty('--panel-bottom', `${window.innerHeight - composer.top + 8}px`);
+    els.emojiDialog.style.setProperty('--panel-height', `${composer.top - 16}px`);
+  }
+  function insertEmoji(emoji) {
+    const { selectionStart: start, selectionEnd: end, value, maxLength } = els.input;
+    if (value.length - (end - start) + emoji.length > maxLength) { toast('Your message has reached the character limit'); return; }
+    els.input.setRangeText(emoji, start, end, 'end');
+    els.input.dispatchEvent(new Event('input'));
+    placeEmojiPanel();
+  }
+  els.emojisOpen.addEventListener('click', () => {
+    if (els.emojiDialog.open) els.emojiDialog.close(); else openEmojiPicker();
+  });
+  els.emojiClose.addEventListener('click', () => {
+    const composing = state.emojiMessage === null;
+    els.emojiDialog.close();
+    if (composing && !coarse) els.input.focus();
+  });
+  els.emojiDialog.addEventListener('close', () => els.emojisOpen.setAttribute('aria-expanded', 'false'));
+  // The composer panel is not modal. Close it with Escape, on send or with a press outside the composer.
+  document.addEventListener('pointerdown', (e) => {
+    if (els.emojiDialog.open && state.emojiMessage === null && !els.emojiDialog.contains(e.target) && !els.composer.contains(e.target)) els.emojiDialog.close();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !els.emojiDialog.open || state.emojiMessage !== null) return;
+    els.emojiDialog.close(); els.input.focus();
+  });
+  window.addEventListener('resize', () => { if (els.emojiDialog.open && state.emojiMessage === null) placeEmojiPanel(); });
   els.emojiSearch.addEventListener('input', () => { state.emojiLimit = 160; renderEmojis(); });
   els.emojiCategory.addEventListener('change', () => { state.emojiLimit = 160; renderEmojis(); });
   els.emojiMore.addEventListener('click', () => { state.emojiLimit += 160; renderEmojis(); });
@@ -1401,6 +1593,7 @@
 
   els.adminOpen.addEventListener('click', async () => {
     els.adminDialog.showModal();
+    renderAdminEmojis();
     await loadAdminOverview();
   });
   els.adminClose.addEventListener('click', () => els.adminDialog.close());
@@ -1452,6 +1645,27 @@
       await adminRequest('/api/admin/rooms', 'POST', body);
       location.reload();
     } catch (err) { toast(err.message); button.disabled = false; }
+  });
+
+  els.customEmojiForm.elements.image.addEventListener('change', () => {
+    const { image, name } = els.customEmojiForm.elements;
+    if (!image.files[0] || name.value) return;
+    name.value = image.files[0].name.replace(/\.[^.]*$/, '').normalize('NFD').toLowerCase()
+      .replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^[^a-z]+|_+$/g, '').slice(0, 32);
+  });
+  els.customEmojiForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const button = els.customEmojiForm.querySelector('button[type="submit"]'); button.disabled = true;
+    try {
+      const res = await fetch('/api/admin/emojis', { method: 'POST', credentials: 'same-origin', body: new FormData(els.customEmojiForm) });
+      if (res.status === 401) { location.href = '/login'; return; }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not save the emoji');
+      applyCustomEmojis(data.emojis);
+      els.customEmojiForm.reset();
+      toast('Emoji added');
+    } catch (err) { toast(err.message); }
+    finally { button.disabled = false; }
   });
 
   els.meAvatar.addEventListener('click', openProfileEditor);
@@ -1509,7 +1723,7 @@
       els.status.hidden = true;
       members.report();
       members.refresh();
-      if (!first) resync();
+      if (!first) { resync(); api('/api/emojis').then(({ emojis }) => applyCustomEmojis(emojis)).catch(() => {}); }
       first = false;
     });
     socket.on('disconnect', (reason) => {
@@ -1523,6 +1737,13 @@
       else els.status.hidden = false;
     });
     socket.on('message', onMessage);
+    socket.on('room-read', ({ room, unread, firstUnread }) => {
+      const d = state.data[room];
+      if (!d || (room === state.current && !document.hidden)) return;
+      d.unread = unread; d.firstUnread = firstUnread;
+      renderRoomsNav(); updateTitle();
+    });
+    socket.on('emojis-changed', ({ emojis }) => applyCustomEmojis(emojis));
     socket.on('typing', (payload) => updateTyping(payload, true));
     socket.on('typing-stop', (payload) => updateTyping(payload, false));
     socket.on('message-deleted', (m) => updateCachedMessage(m));
@@ -1618,6 +1839,7 @@
   function submit(e) {
     if (e) e.preventDefault();
     closeMentionSuggestions();
+    if (els.emojiDialog.open) els.emojiDialog.close();
     if (state.sending || !state.current || voice.busy()) return;
     const slug = state.current;
     const text = els.input.value.trim();
@@ -1687,9 +1909,10 @@
       state.me = me.user; state.appName = me.appName; state.maxMb = me.maxUploadMb; state.maxProfileMb = me.maxProfileImageMb || 5; state.rooms = me.rooms;
       state.isAdmin = !!me.isAdmin;
       state.gifConfig = me.gifs || {};
+      state.customEmojis = new Map((me.emojis || []).map(({ name, url }) => [name, url]));
       window.ChatGifs?.configure(state.gifConfig);
       window.ChatBackgrounds?.configure(state.me.id);
-      for (const r of me.rooms) state.data[r.slug] = { msgs: [], users: [], usersLoaded: false, hasMore: false, loaded: false, loading: false, unread: 0 };
+      for (const r of me.rooms) state.data[r.slug] = { msgs: [], users: [], usersLoaded: false, hasMore: false, loaded: false, loading: false, unread: r.unread || 0, firstUnread: r.firstUnread || null };
       els.brand.textContent = me.appName;
       els.meName.textContent = displayName(me.user);
       renderOwnAvatar();

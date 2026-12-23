@@ -92,6 +92,17 @@ CREATE TABLE IF NOT EXISTS message_pins (
   pinned_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS room_reads (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  last_read_id INTEGER NOT NULL,
+  PRIMARY KEY (user_id, room_id)
+);
+CREATE TABLE IF NOT EXISTS custom_emojis (
+  name TEXT PRIMARY KEY,
+  file TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS site_settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -190,7 +201,29 @@ if (!db.prepare('SELECT 1 FROM schema_migrations WHERE id = ?').get(legacyAccess
   })();
 }
 
+// Everything sent before unread counts existed starts as read.
+const readsMigration = '2026-12-room-reads';
+if (!db.prepare('SELECT 1 FROM schema_migrations WHERE id = ?').get(readsMigration)) {
+  db.transaction(() => {
+    db.prepare(`INSERT OR IGNORE INTO room_reads (user_id, room_id, last_read_id)
+      SELECT u.id, r.id, COALESCE((SELECT MAX(id) FROM messages WHERE room_id = r.id), 0) FROM users u CROSS JOIN rooms r`).run();
+    db.prepare('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)').run(readsMigration, Date.now());
+  })();
+}
+
 const q = {
+  // Messages from before a person joined the channel never count as new.
+  unread: db.prepare(`SELECT r.slug, COUNT(m.id) AS unread, MIN(m.id) AS firstUnread
+    FROM rooms r JOIN users u ON u.id = ?
+    LEFT JOIN room_reads rr ON rr.room_id = r.id AND rr.user_id = u.id
+    LEFT JOIN user_rooms ur ON ur.room_id = r.id AND ur.user_id = u.id
+    LEFT JOIN messages m ON m.room_id = r.id AND m.id > COALESCE(rr.last_read_id, 0)
+      AND m.user_id <> u.id AND m.deleted_at IS NULL
+      AND m.created_at > COALESCE(ur.created_at, u.created_at)
+    WHERE r.active = 1 GROUP BY r.id`),
+  markRead: db.prepare(`INSERT INTO room_reads (user_id, room_id, last_read_id)
+    SELECT ?, r.id, MIN(?, COALESCE((SELECT MAX(id) FROM messages WHERE room_id = r.id), 0)) FROM rooms r WHERE r.id = ?
+    ON CONFLICT(user_id, room_id) DO UPDATE SET last_read_id = excluded.last_read_id WHERE excluded.last_read_id > last_read_id`),
   roomsActive: db.prepare('SELECT id, slug, name, description, icon, origin, position FROM rooms WHERE active = 1 ORDER BY position, id'),
   roomBySlug: db.prepare('SELECT id, slug, name, description, icon, origin, position FROM rooms WHERE slug = ? AND active = 1'),
   userByName: db.prepare('SELECT id, username, display_name, pass_hash, color, disabled_at, must_change_password FROM users WHERE username = ?'),
@@ -544,6 +577,23 @@ module.exports = {
         else q.insertHeart.run(messageId, userId, Date.now());
       }
       return { active: !existing, reactions: reactionsFor(messageId) };
+    })();
+  },
+  getUnread: (userId) => new Map(q.unread.all(userId).map(({ slug, unread, firstUnread }) => [slug, { unread, firstUnread }])),
+  markRead: (userId, roomId, messageId) => q.markRead.run(userId, messageId, roomId).changes > 0,
+  // Messages and reactions store custom emoji as :name:
+  listCustomEmojis: () => db.prepare('SELECT name, file FROM custom_emojis ORDER BY name').all()
+    .map(({ name, file }) => ({ name, url: `/uploads/emojis/${file}` })),
+  hasCustomEmoji: (name) => !!db.prepare('SELECT 1 FROM custom_emojis WHERE name = ?').get(name),
+  customEmojiFileExists: (file) => !!db.prepare('SELECT 1 FROM custom_emojis WHERE file = ?').get(file),
+  addCustomEmoji: (name, file) => db.prepare('INSERT INTO custom_emojis (name, file, created_at) VALUES (?, ?, ?)').run(name, file, Date.now()),
+  deleteCustomEmoji(name) {
+    return db.transaction(() => {
+      const row = db.prepare('SELECT file FROM custom_emojis WHERE name = ?').get(name);
+      if (!row) return null;
+      db.prepare('DELETE FROM custom_emojis WHERE name = ?').run(name);
+      db.prepare('DELETE FROM message_reactions WHERE emoji = ?').run(`:${name}:`);
+      return row.file;
     })();
   },
   listReactionUsers(messageId, emoji) {
