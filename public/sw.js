@@ -1,4 +1,12 @@
 'use strict';
+// Safari and Chrome expect every push to show a notification.
+self.addEventListener('push', (event) => {
+  let message = {};
+  try { message = event.data.json(); } catch { /* Fall back to a generic notification. */ }
+  event.waitUntil(self.registration.showNotification(message.title || 'New message', {
+    body: message.body || '', tag: message.tag, icon: '/icon-192.png', data: { room: message.room },
+  }));
+});
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const room = event.notification.data?.room;

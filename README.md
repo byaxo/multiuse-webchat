@@ -119,7 +119,7 @@ New members start in **General**. Open **Admin → Members and channel access** 
 
 - Type `@` and choose a name, or write `@"sam"`. Use `@everyone` to mention the whole channel.
 - Open the three-dot menu to reply or react. Admins can also pin messages. Click the pin in the header to see them all.
-- Share images, see who’s online or typing, and use the bell to choose alerts for channels and mentions while the app is open. Click your avatar to edit your profile or change your password.
+- Share images, see who’s online or typing, and use the bell to choose alerts for channels and mentions. Select **Turn on notifications** in each browser to get them even when the chat is closed. See [push notifications](#push-notifications). Click your avatar to edit your profile or change your password.
 - Open **Members** in the header to search by name or @username. Signed-in users can see who is online, away or offline and when each person was last active. You only see the current channel if you have access to it.
 - Tap the microphone, record for up to two minutes, then select **Stop** to listen before sending. You can discard the recording. Recording requires HTTPS or localhost and microphone permission. WAV files in `data/uploads/` are outside the encrypted database. Protect this folder and its backups.
 - Deleting your own message leaves a marker. Admins can remove messages permanently, suspend accounts and reset passwords.
@@ -136,6 +136,7 @@ The [example configuration](.env.example) lists the available settings. Keep `.e
 | `INVITE_CODE` | Empty | Reusable registration code |
 | `CHAT_UID` / `CHAT_GID` | `1000` / `1000` | Non-root Linux user and group that own the data directory |
 | `PUBLIC_ORIGIN` | Unset | Exact HTTPS site address when using a reverse proxy |
+| `PUSH_CONTACT` | `PUBLIC_ORIGIN` | Operator contact for push services, as `mailto:you@example.com` or an HTTPS URL |
 | `MAX_UPLOAD_MB` | `10` | Size limit per chat image, in MB |
 | `MAX_PROFILE_IMAGE_MB` | `5` | Size limit per avatar, in MB |
 | `GIPHY_API_KEY` | Empty | Optional [GIPHY browser key](https://developers.giphy.com/docs/api/) visible to signed-in users |
@@ -148,6 +149,18 @@ Choose one of five presets or **Plain**. **Add image** saves a copy of a JPG, PN
 Edit [rooms.json](rooms.json) before the first start. After that, manage channels in **Admin**. Disabling a channel keeps its history but clears access grants. Deleting it erases the history. If General is unavailable, new members join the first active channel, if there is one.
 
 List administrator usernames in [admins.json](admins.json) and restart the service. Check who owns each username first. The first entry sets the initial admin name on a fresh install. All listed names are reserved during registration.
+
+### Push notifications
+
+Members can get notifications with the chat closed. The server needs:
+
+- **HTTPS.** Browsers only allow push on a trusted HTTPS address (or localhost). See [SECURITY.md](SECURITY.md#https).
+- **A contact.** Push services ask who runs the server. `PUBLIC_ORIGIN` is used if it is set. Otherwise set `PUSH_CONTACT`. With neither, notifications only work while the chat is open.
+- **Outgoing HTTPS** (port 443) to `fcm.googleapis.com`, `*.push.services.mozilla.com`, `*.push.apple.com` and `*.notify.windows.com`.
+
+There are no keys to create. The server generates its VAPID key pair on the first start and keeps it in the encrypted database, so your normal backup covers it.
+
+Each person opens the bell, selects **Turn on notifications** and chooses channels. Mentions are on by default. The same button turns them off for that browser. On iPhone and iPad (16.4 or later), first use **Share → Add to Home Screen** and open the chat from the new icon. Signing out stops notifications in that browser until the same person signs in again. They also stop after 30 days without opening the chat.
 
 ### Backups and development
 
@@ -268,7 +281,7 @@ Al registrarse, cada persona entra en **General**. En **Admin → Members and ch
 
 - Escribe `@` y elige un nombre o escribe directamente `@"sam"`. Con `@everyone` mencionas a todo el canal.
 - Abre el menú de los tres puntos para responder o reaccionar. Los administradores también pueden fijar mensajes. El icono de la chincheta abre la lista de mensajes fijados en ese canal.
-- Puedes compartir imágenes y ver quién está en línea o escribiendo. Pulsa la campana para elegir qué avisos quieres recibir por canal o por mención mientras tengas el chat abierto. Desde tu avatar puedes editar el perfil o cambiar la contraseña.
+- Puedes compartir imágenes y ver quién está en línea o escribiendo. Pulsa la campana para elegir qué avisos quieres recibir por canal o por mención. Pulsa **Turn on notifications** en cada navegador para recibirlos también con el chat cerrado. Consulta [avisos push](#avisos-push). Desde tu avatar puedes editar el perfil o cambiar la contraseña.
 - Abre **Members** en la cabecera y busca por nombre o @usuario. Quienes hayan iniciado sesión pueden ver quién está en línea, ausente o desconectado y cuándo estuvo activo por última vez. Solo verás el canal actual si tienes acceso a él.
 - Pulsa el micrófono, graba hasta dos minutos y pulsa **Stop** para escuchar la grabación antes de enviarla. También puedes descartarla. Para grabar necesitas HTTPS o localhost y permiso para usar el micrófono. Los archivos WAV se guardan en `data/uploads/`, fuera de la base de datos cifrada. Protege esa carpeta y sus copias de seguridad.
 - Al borrar un mensaje propio queda una marca. Los administradores pueden eliminar mensajes de forma permanente, suspender cuentas y restablecer contraseñas.
@@ -285,6 +298,7 @@ El [archivo de ejemplo](.env.example) recoge los ajustes disponibles. Mantén `.
 | `INVITE_CODE` | Vacío | Código reutilizable para registrarse |
 | `CHAT_UID` / `CHAT_GID` | `1000` / `1000` | Usuario y grupo de Linux propietarios de los datos, sin privilegios de root |
 | `PUBLIC_ORIGIN` | Vacío | Dirección HTTPS exacta de la web si usas un proxy inverso |
+| `PUSH_CONTACT` | `PUBLIC_ORIGIN` | Contacto del responsable para los servicios push, como `mailto:tu@example.com` o una URL HTTPS |
 | `MAX_UPLOAD_MB` | `10` | Tamaño máximo de cada imagen del chat, en MB |
 | `MAX_PROFILE_IMAGE_MB` | `5` | Tamaño máximo de cada avatar, en MB |
 | `GIPHY_API_KEY` | Vacío | [Clave de GIPHY para el navegador](https://developers.giphy.com/docs/api/), opcional y visible para quienes hayan iniciado sesión |
@@ -297,6 +311,18 @@ Elige uno de los cinco fondos predeterminados o **Plain** para un fondo liso. **
 Puedes editar [rooms.json](rooms.json) antes del primer arranque. A partir de entonces, gestiona los canales desde **Admin**. Desactivar un canal conserva el historial y retira los permisos de acceso. Eliminarlo borra el historial. Si General no está disponible, los nuevos miembros entran en el primer canal activo, si lo hay.
 
 Para dar permisos de administrador, comprueba a quién pertenece cada cuenta, añade los nombres de usuario en [admins.json](admins.json) y reinicia el servicio. En una instalación nueva, el primer nombre de la lista será el del administrador inicial. Nadie puede registrarse con un nombre de la lista.
+
+### Avisos push
+
+Los miembros pueden recibir avisos con el chat cerrado. El servidor necesita:
+
+- **HTTPS.** Los navegadores solo permiten avisos push en una dirección HTTPS de confianza (o en localhost). Consulta [SECURITY.md](SECURITY.md#https).
+- **Un contacto.** Los servicios push piden saber quién gestiona el servidor. Si has definido `PUBLIC_ORIGIN`, se usa esa dirección. Si no, define `PUSH_CONTACT`. Sin ninguno de los dos, los avisos solo funcionan con el chat abierto.
+- **Salida HTTPS** (puerto 443) hacia `fcm.googleapis.com`, `*.push.services.mozilla.com`, `*.push.apple.com` y `*.notify.windows.com`.
+
+No tienes que crear ninguna clave. El servidor genera su par de claves VAPID en el primer arranque y lo guarda en la base de datos cifrada, así que tu copia de seguridad habitual ya lo incluye.
+
+Cada persona abre la campana, pulsa **Turn on notifications** y elige canales. Las menciones vienen activadas. El mismo botón desactiva los avisos en ese navegador. En iPhone y iPad (16.4 o posterior), primero hay que usar **Compartir → Añadir a pantalla de inicio** y abrir el chat desde el nuevo icono. Al cerrar sesión, los avisos se detienen en ese navegador hasta que la misma persona vuelva a entrar. También se detienen tras 30 días sin abrir el chat.
 
 ### Copias de seguridad y desarrollo
 
@@ -417,7 +443,7 @@ Quan algú es registra, entra a **General**. Des d’**Admin → Members and cha
 
 - Escriu `@` i tria un nom o escriu directament `@"sam"`. Amb `@everyone` menciones tothom del canal.
 - Obre el menú dels tres punts per respondre o reaccionar a un missatge. Els administradors també poden fixar missatges. La icona de la xinxeta obre la llista de missatges fixats al canal.
-- Pots compartir imatges i veure qui està en línia o qui està escrivint. Prem la campana per triar quins avisos vols rebre per canal o per menció mentre tinguis el xat obert. Des del teu avatar pots editar el perfil o canviar la contrasenya.
+- Pots compartir imatges i veure qui està en línia o qui està escrivint. Prem la campana per triar quins avisos vols rebre per canal o per menció. Prem **Turn on notifications** a cada navegador per rebre’ls també amb el xat tancat. Consulta [avisos push](#avisos-push-1). Des del teu avatar pots editar el perfil o canviar la contrasenya.
 - Obre **Members** a la capçalera i cerca per nom o @usuari. Les persones que han iniciat sessió poden veure qui està en línia, absent o desconnectat i quan ha estat actiu cada membre per darrera vegada. Només veuràs el canal actual si hi tens accés.
 - Prem el micròfon, grava fins a dos minuts i prem **Stop** per escoltar la gravació abans d’enviar-la. També la pots descartar. Per gravar cal HTTPS o localhost i permís per fer servir el micròfon. Els fitxers WAV es desen a `data/uploads/`, fora de la base de dades xifrada. Protegeix aquesta carpeta i les còpies de seguretat.
 - Quan esborres un missatge teu, en queda una marca. Els administradors poden suprimir missatges definitivament, suspendre comptes i restablir contrasenyes.
@@ -434,6 +460,7 @@ El [fitxer d’exemple](.env.example) recull els paràmetres disponibles. Manté
 | `INVITE_CODE` | Buit | Codi reutilitzable per registrar-se |
 | `CHAT_UID` / `CHAT_GID` | `1000` / `1000` | Usuari i grup de Linux propietaris de les dades, sense privilegis de root |
 | `PUBLIC_ORIGIN` | Buit | Adreça HTTPS exacta del web si fas servir un servidor intermediari invers |
+| `PUSH_CONTACT` | `PUBLIC_ORIGIN` | Contacte del responsable per als serveis push, com ara `mailto:tu@example.com` o un URL HTTPS |
 | `MAX_UPLOAD_MB` | `10` | Mida màxima de cada imatge del xat, en MB |
 | `MAX_PROFILE_IMAGE_MB` | `5` | Mida màxima de cada avatar, en MB |
 | `GIPHY_API_KEY` | Buit | [Clau de GIPHY per al navegador](https://developers.giphy.com/docs/api/), opcional i visible per a qui hagi iniciat la sessió |
@@ -446,6 +473,18 @@ Tria un dels cinc fons predeterminats o **Plain** per tenir un fons llis. **Add 
 Pots editar [rooms.json](rooms.json) abans de la primera arrencada. A partir d’aleshores, gestiona els canals des d’**Admin**. Si desactives un canal, es conserva l’historial i es retiren els permisos d’accés. Si l’elimines, se n’esborra l’historial. Si General no està disponible, els nous membres entren al primer canal actiu, si n’hi ha algun.
 
 Per afegir administradors, comprova de qui és cada compte, escriu els noms d’usuari a [admins.json](admins.json) i reinicia el servei. En una instal·lació nova, el primer nom de la llista serà el de l’administrador inicial. Els noms de la llista queden reservats i no es poden fer servir per registrar-se.
+
+### Avisos push
+
+Els membres poden rebre avisos amb el xat tancat. El servidor necessita:
+
+- **HTTPS.** Els navegadors només permeten avisos push en una adreça HTTPS de confiança (o a localhost). Consulta [SECURITY.md](SECURITY.md#https).
+- **Un contacte.** Els serveis push demanen saber qui gestiona el servidor. Si has definit `PUBLIC_ORIGIN`, es fa servir aquesta adreça. Si no, defineix `PUSH_CONTACT`. Sense cap dels dos, els avisos només funcionen amb el xat obert.
+- **Sortida HTTPS** (port 443) cap a `fcm.googleapis.com`, `*.push.services.mozilla.com`, `*.push.apple.com` i `*.notify.windows.com`.
+
+No cal crear cap clau. El servidor genera el seu parell de claus VAPID en la primera arrencada i el desa a la base de dades xifrada, de manera que la còpia de seguretat habitual ja l’inclou.
+
+Cada persona obre la campana, prem **Turn on notifications** i tria canals. Les mencions estan activades per defecte. El mateix botó desactiva els avisos en aquell navegador. A l’iPhone i l’iPad (16.4 o posterior), primer cal fer servir **Compartir → Afegir a la pantalla d’inici** i obrir el xat des de la icona nova. En tancar la sessió, els avisos s’aturen en aquell navegador fins que la mateixa persona hi torni a entrar. També s’aturen després de 30 dies sense obrir el xat.
 
 ### Còpies de seguretat i desenvolupament
 

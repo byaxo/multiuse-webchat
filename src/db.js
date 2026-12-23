@@ -96,6 +96,13 @@ CREATE TABLE IF NOT EXISTS site_settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  session_hash TEXT PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE,
+  endpoint TEXT NOT NULL UNIQUE,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS schema_migrations (
   id TEXT PRIMARY KEY,
   applied_at INTEGER NOT NULL
@@ -239,6 +246,12 @@ const q = {
   notificationPrefs: db.prepare('SELECT rooms, mentions FROM notification_preferences WHERE user_id = ?'),
   saveNotificationPrefs: db.prepare(`INSERT INTO notification_preferences (user_id, rooms, mentions, updated_at) VALUES (?, ?, ?, ?)
     ON CONFLICT(user_id) DO UPDATE SET rooms = excluded.rooms, mentions = excluded.mentions, updated_at = excluded.updated_at`),
+  savePushSubscription: db.prepare('INSERT OR REPLACE INTO push_subscriptions (session_hash, endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?)'),
+  deletePushSubscription: db.prepare('DELETE FROM push_subscriptions WHERE session_hash = ?'),
+  deletePushEndpoint: db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?'),
+  pushTargets: db.prepare(`SELECT p.endpoint, p.p256dh, p.auth, u.id AS userId, u.username FROM push_subscriptions p
+    JOIN sessions s ON s.token_hash = p.session_hash JOIN users u ON u.id = s.user_id
+    WHERE u.id != ? AND u.disabled_at IS NULL AND u.must_change_password = 0 AND s.last_seen > ?`),
   roomForDeletion: db.prepare('SELECT id, slug, origin FROM rooms WHERE slug = ?'),
   roomMessagesForDeletion: db.prepare('SELECT m.id, COALESCE(m.image, v.filename) AS file FROM messages m LEFT JOIN voice_notes v ON v.message_id = m.id WHERE m.room_id = ?'),
   deleteRoomMessages: db.prepare('DELETE FROM messages WHERE room_id = ?'),
@@ -467,6 +480,19 @@ module.exports = {
     return { rooms: Array.isArray(rooms) ? rooms.filter((slug) => typeof slug === 'string') : [], mentions: row ? !!row.mentions : true };
   },
   setNotificationPreferences(userId, rooms, mentions) { q.saveNotificationPrefs.run(userId, JSON.stringify(rooms), mentions ? 1 : 0, Date.now()); },
+  getVapidKeys() {
+    const row = db.prepare("SELECT value FROM site_settings WHERE key = 'vapid'").get();
+    return row ? JSON.parse(row.value) : null;
+  },
+  saveVapidKeys({ publicKey, privateKey }) {
+    db.prepare("INSERT INTO site_settings (key, value) VALUES ('vapid', ?)").run(JSON.stringify({ publicKey, privateKey }));
+    return { publicKey, privateKey };
+  },
+  // One subscription per session. A browser that signs in again moves its endpoint to the new session.
+  savePushSubscription: (sessionHash, { endpoint, p256dh, auth }) => q.savePushSubscription.run(sessionHash, endpoint, p256dh, auth, Date.now()),
+  deletePushSubscription: (sessionHash) => q.deletePushSubscription.run(sessionHash).changes > 0,
+  deletePushEndpoint: (endpoint) => q.deletePushEndpoint.run(endpoint).changes > 0,
+  listPushTargets: (exceptUserId) => q.pushTargets.all(exceptUserId, Date.now() - config.sessionMaxAgeMs),
   revokeUserSessions: (id) => q.deleteUserSessions.run(id).changes,
   createSession: (hash, userId) => q.insertSession.run(hash, userId, Date.now(), Date.now()),
   getSession: (hash) => q.getSession.get(hash, Date.now() - config.sessionMaxAgeMs),

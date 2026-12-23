@@ -34,7 +34,7 @@
 
   const state = {
     me: null, appName: 'multiuse-chat', maxMb: 10, maxProfileMb: 5, rooms: [], current: null, isAdmin: false,
-    notificationPrefs: { rooms: [], mentions: true }, notificationServiceWorker: null,
+    notificationPrefs: { rooms: [], mentions: true }, notificationServiceWorker: null, pushKey: null, pushReady: false,
     data: Object.create(null), // slug -> { msgs, users, hasMore, loaded, loading, unread }
     pending: null, previewUrl: null, sending: false, socket: null,
     profileFile: null, profilePreviewUrl: null, removeProfilePhoto: false,
@@ -666,6 +666,7 @@
     const mentioned = state.notificationPrefs.mentions && isMentioned(message.text);
     const selectedRoom = state.notificationPrefs.rooms.includes(message.room);
     if (!mentioned && !selectedRoom) return;
+    if (pushIsOn()) return; // The server already sends this one to the service worker.
     const room = state.rooms.find((entry) => entry.slug === message.room);
     const everyone = /@everyone\b/i.test(message.text || '');
     const channel = room?.name || message.room;
@@ -682,14 +683,68 @@
     }
   }
 
+  /* Push notifications for a closed chat. Remember the choice per account in this browser. */
+  const PUSH_STORAGE = 'multiuse-webchat:push';
+  function pushOwner(value) {
+    try {
+      if (value === undefined) return localStorage.getItem(PUSH_STORAGE);
+      if (value === null) localStorage.removeItem(PUSH_STORAGE); else localStorage.setItem(PUSH_STORAGE, value);
+    } catch { /* Storage can be unavailable in private windows. */ }
+    return null;
+  }
+  const pushWanted = () => pushOwner() === String(state.me.id);
+  const pushSupported = () => !!state.pushKey && !!state.notificationServiceWorker?.pushManager;
+  const pushIsOn = () => state.pushReady && pushWanted() && Notification.permission === 'granted';
+
+  async function enablePush() {
+    await navigator.serviceWorker.ready;
+    const { pushManager } = state.notificationServiceWorker;
+    const key = Uint8Array.from(atob(state.pushKey.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+    let subscription = await pushManager.getSubscription();
+    // A server with new keys cannot use an old subscription.
+    const used = subscription?.options.applicationServerKey;
+    if (used && String(new Uint8Array(used)) !== String(key)) { await subscription.unsubscribe(); subscription = null; }
+    subscription ||= await pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+    const { endpoint, keys } = subscription.toJSON();
+    await adminRequest('/api/push/subscription', 'POST', { endpoint, keys });
+    pushOwner(String(state.me.id));
+    state.pushReady = true;
+  }
+
+  async function disablePush() {
+    await adminRequest('/api/push/subscription', 'DELETE');
+    pushOwner(null);
+    state.pushReady = false;
+    await (await state.notificationServiceWorker.pushManager.getSubscription())?.unsubscribe();
+  }
+
+  // Signing in again starts a new session, so register this browser with it.
+  // Drop a subscription left by another account.
+  async function syncPush() {
+    if (!pushSupported()) return;
+    if (pushWanted()) { if (Notification.permission === 'granted') await enablePush(); return; }
+    await (await state.notificationServiceWorker.pushManager.getSubscription())?.unsubscribe();
+  }
+
   function updateNotificationStatus() {
+    const button = els.notificationPermission;
+    const appleMobile = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     if (!('Notification' in window)) {
-      els.notificationStatus.textContent = 'This browser only supports in-app notifications.';
+      button.disabled = true;
+      els.notificationStatus.textContent = appleMobile
+        ? 'On iPhone and iPad, tap Share, then Add to Home Screen. Open the chat from its new icon to turn notifications on.'
+        : 'This browser only supports in-app notifications.';
       return;
     }
     const permission = Notification.permission;
-    els.notificationStatus.textContent = permission === 'granted' ? 'Browser notifications enabled.' : permission === 'denied' ? 'Notifications are blocked. Allow them in your browser settings.' : 'Select the button to enable notifications on this device.';
-    els.notificationPermission.disabled = permission === 'granted' || permission === 'denied';
+    const push = pushSupported();
+    const on = pushIsOn();
+    button.textContent = on ? 'Turn off notifications when closed' : push ? 'Turn on notifications' : 'Enable browser notifications';
+    button.disabled = permission === 'denied' || (permission === 'granted' && !push);
+    els.notificationStatus.textContent = permission === 'denied' ? 'Notifications are blocked. Allow them in your browser settings.'
+      : on ? 'On in this browser, even when the chat is closed.'
+        : permission === 'granted' ? (push ? 'On only while the chat is open. Select the button to get them when it is closed too.' : 'On while the chat is open. This server or browser cannot send them when it is closed.')
+          : 'Select the button to turn on notifications in this browser.';
   }
 
   function renderNotificationRooms() {
@@ -704,7 +759,8 @@
   }
 
   async function loadNotificationPreferences() {
-    const { preferences } = await api('/api/notifications');
+    const { preferences, pushKey } = await api('/api/notifications');
+    state.pushKey = pushKey;
     state.notificationPrefs = preferences;
     els.notificationMentions.checked = preferences.mentions;
     renderNotificationRooms();
@@ -1357,7 +1413,14 @@
   els.notificationDialog.addEventListener('click', (e) => { if (e.target === els.notificationDialog) els.notificationDialog.close(); });
   els.notificationPermission.addEventListener('click', async () => {
     if (!('Notification' in window)) return updateNotificationStatus();
-    try { await Notification.requestPermission(); } catch { /* The browser controls notification permissions. */ }
+    els.notificationPermission.disabled = true;
+    try {
+      if (pushIsOn()) { await disablePush(); toast('Notifications are off while the chat is closed'); }
+      else {
+        const permission = await Notification.requestPermission();
+        if (permission === 'granted' && pushSupported()) { await enablePush(); toast('Notifications are on, even with the chat closed'); }
+      }
+    } catch (e) { toast(`Could not change notifications: ${e.message}`); }
     updateNotificationStatus();
   });
   els.notificationSave.addEventListener('click', async () => {
@@ -1641,7 +1704,8 @@
       await loadNotificationPreferences().catch((e) => console.warn('notification preferences:', e));
       connectSocket();
       if ('serviceWorker' in navigator && window.isSecureContext) {
-        navigator.serviceWorker.register('/sw.js').then((registration) => { state.notificationServiceWorker = registration; }).catch(() => {});
+        navigator.serviceWorker.register('/sw.js').then((registration) => { state.notificationServiceWorker = registration; return syncPush(); })
+          .catch((e) => console.warn('push notifications:', e)).finally(updateNotificationStatus);
         navigator.serviceWorker.addEventListener('message', (event) => {
           if (event.data?.type === 'open-room' && state.data[event.data.room]) selectRoom(event.data.room);
         });

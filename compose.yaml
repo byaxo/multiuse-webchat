@@ -30,6 +30,7 @@ services:
       GIPHY_API_KEY: ${GIPHY_API_KEY:-}
       TRUST_PROXY: "${TRUST_PROXY:-false}"
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-}
+      PUSH_CONTACT: ${PUSH_CONTACT:-}
     volumes:
       - type: bind
         source: ./secrets/sqlite.key

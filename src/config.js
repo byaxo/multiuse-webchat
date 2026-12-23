@@ -27,6 +27,12 @@ if (publicOrigin) {
   }
 }
 
+// Push services require a contact for the server operator. No contact, no push.
+const pushContact = (process.env.PUSH_CONTACT || publicOrigin).trim();
+if (pushContact && !/^(?:mailto:[^\s@]+@[^\s@]+|https:\/\/[^\s/]+\S*)$/.test(pushContact)) {
+  throw new Error('PUSH_CONTACT must be a mailto: address or an HTTPS URL.');
+}
+
 module.exports = {
   root,
   appName: (process.env.APP_NAME || 'multiuse-chat').slice(0, 40),
@@ -40,7 +46,7 @@ module.exports = {
   inviteCode: process.env.INVITE_CODE || '',
   maxUploadMb: positiveInt('MAX_UPLOAD_MB', 10, 25),
   maxProfileImageMb: positiveInt('MAX_PROFILE_IMAGE_MB', 5, 10),
-  trustProxy, clientIpHeader, publicOrigin,
+  trustProxy, clientIpHeader, publicOrigin, pushContact,
   minPasswordLength: 15,
   cookieName: 'multiuse-webchat.sid',
   sessionMaxAgeMs: 30 * 24 * 3600 * 1000,

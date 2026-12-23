@@ -55,6 +55,13 @@ const io = new Server(server, {
   allowRequest: (req, callback) => callback(null, sameOrigin(req)),
 });
 const members = require('./src/members')(io, db, isAdmin);
+const push = require('./src/push')(db, isAdmin);
+
+function publishMessage(message) {
+  io.to(`room:${message.room}`).emit('message', message);
+  // The message is already saved. A push problem must not report it as failed.
+  try { push.notify(message); } catch (e) { console.error('push:', e); }
+}
 
 app.disable('x-powered-by');
 app.set('case sensitive routing', true);
@@ -159,6 +166,14 @@ app.get('/app.html', (req, res) => {
   if (req.user.mustChangePassword) return res.redirect('/change-password');
   res.setHeader('Cache-Control', 'no-store');
   res.sendFile(path.join(publicDir, 'app.html'));
+});
+// iPhone and iPad only allow push for apps added to the Home Screen.
+app.get('/manifest.webmanifest', (req, res) => {
+  res.type('application/manifest+json').send(JSON.stringify({
+    name: config.appName, short_name: config.appName, id: '/', start_url: '/', scope: '/', display: 'standalone',
+    background_color: '#12203a', theme_color: '#12203a',
+    icons: [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png' }, { src: '/logo.svg', sizes: 'any', type: 'image/svg+xml' }],
+  }));
 });
 app.use(express.static(publicDir, { index: false }));
 
@@ -302,7 +317,7 @@ app.get('/api/notifications', auth.requireUser, (req, res) => {
   const allowed = new Set(rooms.map((room) => room.slug));
   const preferences = db.getNotificationPreferences(req.user.id);
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ rooms, preferences: { ...preferences, rooms: preferences.rooms.filter((slug) => allowed.has(slug)) } });
+  res.json({ rooms, preferences: { ...preferences, rooms: preferences.rooms.filter((slug) => allowed.has(slug)) }, pushKey: push.publicKey });
 });
 
 app.put('/api/notifications', auth.requireUser, (req, res) => {
@@ -313,6 +328,19 @@ app.put('/api/notifications', auth.requireUser, (req, res) => {
   const allowed = new Set((isAdmin(req.user) ? db.getRooms() : db.getRoomsForUser(req.user.id)).map((room) => room.slug));
   if (selected.some((slug) => !allowed.has(slug))) return res.status(403).json({ error: 'You do not have access to one of those channels' });
   db.setNotificationPreferences(req.user.id, [...new Set(selected)], mentions);
+  res.json({ ok: true });
+});
+
+// Each signed-in browser opts in separately.
+app.post('/api/push/subscription', auth.requireUser, (req, res) => {
+  if (!push.publicKey) return res.status(503).json({ error: 'Set PUSH_CONTACT or PUBLIC_ORIGIN on the server to enable push notifications' });
+  const subscription = push.parseSubscription(req.body);
+  if (!subscription) return res.status(400).json({ error: 'This browser’s push service is not supported' });
+  db.savePushSubscription(req.tokenHash, subscription);
+  res.json({ ok: true });
+});
+app.delete('/api/push/subscription', auth.requireUser, (req, res) => {
+  db.deletePushSubscription(req.tokenHash);
   res.json({ ok: true });
 });
 
@@ -485,7 +513,7 @@ app.post('/api/rooms/:slug/image', auth.requireUser, requireRoomAccess, limitUpl
         msg = db.insertMessage(currentRoom, req.user, cleanText(req.body && req.body.text), name, replyTo);
       }
       catch (e) { try { await fs.promises.unlink(path.join(db.uploadsDir, name)); } catch { /* Best-effort cleanup */ } throw e; }
-      io.to(`room:${msg.room}`).emit('message', msg);
+      publishMessage(msg);
       res.json({ ok: true });
     } catch (e) {
       if (!e.status) console.error('upload:', e);
@@ -526,7 +554,7 @@ app.post('/api/rooms/:slug/voice', auth.requireUser, requireRoomAccess, limitUpl
       if (replyTo && !db.canReplyTo(replyTo, room.id)) return res.status(400).json({ error: 'The message you replied to is no longer available.' });
       const message = db.insertVoice(room, req.user, name, replyTo, voice);
       pending = null;
-      io.to('room:' + room.slug).emit('message', message);
+      publishMessage(message);
       res.status(201).json({ message });
     } catch (e) {
       if (!e.status) console.error('voice:', e.code);
@@ -559,7 +587,7 @@ app.post('/api/rooms/:slug/gif', auth.requireUser, requireRoomAccess, (req, res)
   if (auth.limits.messageUser.blocked(req.user.id)) return res.status(429).json({ error: 'Please slow down and try again' });
   auth.limits.messageUser.hit(req.user.id);
   const message = db.insertMessage(req.room, req.user, cleanText(text), null, replyTo, id);
-  io.to(`room:${req.room.slug}`).emit('message', message);
+  publishMessage(message);
   res.json({ ok: true });
 });
 
@@ -945,7 +973,7 @@ io.on('connection', (socket) => {
       }
 
       const msg = db.insertMessage(room, socket.data.user, text, null, replyTo);
-      io.to(`room:${room.slug}`).emit('message', msg);
+      publishMessage(msg);
       reply({ ok: true });
     } catch (e) {
       console.error('message:', e);
@@ -964,8 +992,10 @@ db.purgeExpiredSessions();
 setInterval(() => db.purgeExpiredSessions(), 3600000).unref();
 
 /* Startup and shutdown */
-server.listen(config.port, config.host, () => {
-  console.log(`${config.appName} listening on http://${config.host}:${config.port}`);
+push.init().then(() => {
+  server.listen(config.port, config.host, () => {
+    console.log(`${config.appName} listening on http://${config.host}:${config.port}`);
+  });
 });
 
 function shutdown() {
