@@ -191,6 +191,46 @@ async function verifyUI() {
     await send(page,'I’ll bring coffee. ☕');
     await page.waitForSelector('.reply-quote');
     await send(member, 'And I’ll bring the map. See you there!');
+    // Custom emoji: upload, pick in the composer, send, react and see it on another device.
+    await page.click('#admin-open');
+    await page.setInputFiles('#custom-emoji-form [name="image"]', path.join(root, 'public', 'icon-192.png'));
+    assert.equal(await page.inputValue('#custom-emoji-form [name="name"]'), 'icon_192');
+    await page.fill('#custom-emoji-form [name="name"]', 'compass');
+    await page.click('#custom-emoji-form button[type="submit"]');
+    await page.locator('#admin-emojis').getByText(':compass:').waitFor();
+    await page.click('#admin-close');
+    await member.fill('#input', 'Ready ');
+    await member.click('#emojis-open');
+    const panel = await member.locator('#emoji-dialog').boundingBox();
+    assert(panel.x >= 0 && panel.y >= 0 && panel.x + panel.width <= member.viewportSize().width);
+    assert(panel.y + panel.height <= (await member.locator('#composer').boundingBox()).y);
+    await member.fill('#emoji-search', 'no such emoji');
+    await member.locator('#emoji-status').getByText('No emoji found.').waitFor();
+    await member.fill('#emoji-search', 'compass');
+    await member.locator('.emoji-option[title="compass"]').first().click();
+    assert.equal(await member.inputValue('#input'), 'Ready :compass:');
+    await member.keyboard.press('Escape');
+    await member.waitForSelector('#emoji-dialog', { state: 'hidden' });
+    await member.click('#send');
+    const ready = page.locator('#messages .row').filter({ hasText: 'Ready' });
+    await ready.locator('img.custom-emoji[alt=":compass:"]').waitFor();
+    assert(await ready.locator('img.custom-emoji').evaluate(async img => { await img.decode(); return img.naturalWidth > 0; }));
+    await ready.locator('.message-more').click();
+    await page.getByRole('menuitem',{name:'React with an emoji',exact:true}).click();
+    await page.selectOption('#emoji-category', 'custom');
+    await page.locator('.emoji-option').click();
+    await member.locator('.reaction-count img.custom-emoji').waitFor();
+    page.once('dialog', dialog => dialog.accept());
+    await page.click('#admin-open');
+    await page.click('#admin-emojis button');
+    await page.locator('#admin-emojis').getByText('No custom emoji yet.').waitFor();
+    await page.click('#admin-close');
+    await member.getByText('Ready :compass:', { exact: true }).waitFor();
+    assert.equal(await member.locator('#messages img.custom-emoji').count(), 0);
+    page.once('dialog', dialog => dialog.accept());
+    await ready.locator('.message-more').click();
+    await page.getByRole('menuitem',{name:'Delete permanently',exact:true}).click();
+    await ready.waitFor({ state: 'detached' });
     await page.click('#members-open');
     await page.locator('.member-row[data-status="online"]').filter({hasText: 'Jamie'}).waitFor();
     await page.click('#members-close');
@@ -200,6 +240,31 @@ async function verifyUI() {
     if (process.argv.includes('--preview')) {
       await page.screenshot({path:path.join(root, 'docs', 'chat.png')});
     }
+    // Unread count and divider survive a reload and clear once the channel is read.
+    await page.click('#admin-open');
+    await page.fill('#room-form [name="slug"]', 'trips');
+    await page.fill('#room-form [name="name"]', 'Trips');
+    await Promise.all([page.waitForEvent('load'), page.click('#room-form button[type="submit"]')]);
+    await page.locator('#rooms .room').filter({ hasText: 'Trips' }).click();
+    await page.waitForSelector('.empty');
+    for (const message of ['Bring a torch', 'And a raincoat']) {
+      await member.fill('#input', message);
+      await member.click('#send');
+      await member.getByText(message, { exact: true }).waitFor();
+    }
+    const general = page.locator('#rooms .room').filter({ hasText: 'General' });
+    await general.locator('.badge').getByText('2', { exact: true }).waitFor();
+    await page.reload();
+    await general.locator('.badge').getByText('2', { exact: true }).waitFor();
+    await general.click();
+    await page.waitForSelector('.new-line');
+    assert.equal(await page.locator('.new-line').textContent(), 'New messages');
+    assert.match(await page.locator('.new-line').evaluate(el => el.nextElementSibling.textContent), /Bring a torch/);
+    await delay(700);
+    await page.reload();
+    await page.getByText('And a raincoat', { exact: true }).waitFor();
+    assert.equal(await page.locator('.new-line').count(), 0);
+    assert.equal(await general.locator('.badge').count(), 0);
     await member.click('#members-open');
     await member.getByRole('searchbox').fill('Alex');
     await member.locator('.member-row').filter({ hasText: 'Alex' }).waitFor();
@@ -250,7 +315,7 @@ async function verifyUI() {
       assert.equal(await app.locator('html').getAttribute('lang'),'en');
     }
     assert.deepEqual(errors,[]);
-    console.log('PASS Frosted Glass UI, desktop and mobile, onboarding, live chat, permissions, reactions, replies, pins, members and voice notes');
+    console.log('PASS Frosted Glass UI, desktop and mobile, onboarding, live chat, permissions, reactions, replies, pins, custom emoji, unread counts, members and voice notes');
   } finally { await browser.close(); }
 }
 

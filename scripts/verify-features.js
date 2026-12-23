@@ -278,6 +278,91 @@ async function checkVoice(admin, adminLive, alice, bob, outsider) {
   return '/api/messages/' + (await keep.json()).message.id + '/voice';
 }
 
+async function checkUnread(admin) {
+  console.log('Checking unread counts per person, across devices and after access changes…');
+  const alice = await login('alice'), bob = await login('bob');
+  const room = async (who, slug = 'general') => (await who.request('/api/me')).body.rooms.find((entry) => entry.slug === slug);
+  const newest = async () => (await alice.request('/api/rooms/general/messages')).body.messages.at(-1).id;
+  const aliceLive = await socketSession(alice), aliceOther = await socketSession(alice), bobLive = await socketSession(bob);
+  const say = async (text) => {
+    await sendSocket(bobLive, 'message', { room: 'general', text });
+    await expectSocketEvent(aliceLive, 'message', (message) => message.text === text);
+    return newest();
+  };
+  await sendSocket(aliceLive, 'read', { room: 'general', id: 10 ** 9 }); // Clamped to the latest real message.
+  await pause(200);
+  assert.equal((await room(alice)).unread, 0);
+  const first = await say('one'), second = await say('two');
+  assert.deepEqual([(await room(alice)).unread, (await room(alice)).firstUnread], [2, first]);
+  assert.equal((await room(await login('alice'))).unread, 2, 'another device sees the same count');
+  const bobBefore = (await room(bob)).unread;
+  await say('three');
+  assert.equal((await room(bob)).unread, bobBefore, 'own messages never count');
+  await bob.request(`/api/messages/${second}`, 'DELETE');
+  assert.equal((await room(alice)).unread, 2, 'deleted messages do not count');
+  await sendSocket(aliceLive, 'read', { room: 'general', id: first });
+  await expectSocketEvent(aliceOther, 'room-read', (event) => event.room === 'general' && event.unread === 1);
+  await sendSocket(aliceLive, 'read', { room: 'general', id: 1 });
+  for (const payload of [null, {}, { room: 'general', id: '5' }, { room: 'general', id: -1 }, { room: 'missing', id: 5 }]) await sendSocket(aliceLive, 'read', payload);
+  await pause(200);
+  assert.equal((await room(alice)).unread, 1, 'reading never goes backwards');
+
+  const reads = () => {
+    const database = openEncrypted(dbPath, keyFile, { readonly: true });
+    try { return database.prepare("SELECT last_read_id FROM room_reads rr JOIN rooms r ON r.id = rr.room_id WHERE r.slug = 'secret' AND rr.user_id = 3").pluck().get(); }
+    finally { database.close(); }
+  };
+  const marker = reads();
+  const adminLive = await socketSession(admin);
+  await sendSocket(adminLive, 'message', { room: 'secret', text: 'Before access' });
+  await expectSocketEvent(adminLive, 'message', (message) => message.text === 'Before access');
+  await sendSocket(bobLive, 'read', { room: 'secret', id: 10 ** 9 });
+  await pause(200);
+  assert.equal(reads(), marker, 'reading requires channel access');
+  await admin.request('/api/admin/users/3/rooms/secret', 'PUT', {});
+  assert.equal((await room(bob, 'secret')).unread, 0, 'messages from before access was granted are not new');
+  await admin.request('/api/admin/users/3/rooms/secret', 'DELETE');
+
+  const newcomer = client(); await newcomer.request('/api/register', 'POST', { username: 'newcomer', password });
+  assert.equal((await room(newcomer)).unread, 0, 'older history is not new for a newcomer');
+  await say('four');
+  assert.equal((await room(newcomer)).unread, 1);
+}
+
+async function checkCustomEmoji(admin, alice, bob) {
+  console.log('Checking custom emoji permissions, validation, reactions and removal…');
+  const png = fs.readFileSync(path.join(root, 'public', 'icon-192.png'));
+  const form = (name, bytes = png) => { const data = new FormData(); data.set('name', name); data.set('image', new Blob([bytes]), 'x.png'); return data; };
+  const stored = () => fs.readdirSync(path.join(dataDir, 'uploads')).length;
+  const filesBefore = stored();
+  await alice.request('/api/admin/emojis', 'POST', form('party'), 403);
+  for (const name of ['', 'x', '1party', 'Party', 'with space', '../party', 'a'.repeat(33)]) await admin.request('/api/admin/emojis', 'POST', form(name), 400);
+  await admin.request('/api/admin/emojis', 'POST', form('markup', Buffer.from('<svg onload="alert(1)"></svg>')), 415);
+  await admin.request('/api/admin/emojis', 'POST', form('large', Buffer.concat([png, Buffer.alloc(512 * 1024)])), 413);
+  assert.equal(stored(), filesBefore, 'rejected images are not kept');
+  const [emoji] = (await admin.request('/api/admin/emojis', 'POST', form('party'), 201)).body.emojis;
+  assert.equal(emoji.name, 'party');
+  await admin.request('/api/admin/emojis', 'POST', form('party'), 409);
+  assert.deepEqual((await bob.request('/api/me')).body.emojis, [emoji], 'every member receives the list');
+  const image = (cookie) => fetch(base + emoji.url, { headers: cookie ? { Cookie: cookie } : {}, redirect: 'manual' });
+  assert.equal((await image(bob.cookie)).status, 200);
+  assert.equal((await image()).status, 401, 'images need a session');
+
+  const messages = async () => (await alice.request('/api/rooms/general/messages')).body.messages;
+  const target = (await messages()).find((message) => !message.deleted);
+  await alice.request(`/api/messages/${target.id}/reactions`, 'POST', { emoji: ':unknown:' }, 400);
+  const { reactions } = (await alice.request(`/api/messages/${target.id}/reactions`, 'POST', { emoji: ':party:' })).body;
+  assert.ok(reactions.some((reaction) => reaction.emoji === ':party:' && reaction.count === 1));
+  assert.equal((await alice.request(`/api/messages/${target.id}/reactions?emoji=${encodeURIComponent(':party:')}`)).body.users[0].username, 'alice');
+
+  await alice.request('/api/admin/emojis/party', 'DELETE', undefined, 403);
+  assert.deepEqual((await admin.request('/api/admin/emojis/party', 'DELETE')).body.emojis, []);
+  await admin.request('/api/admin/emojis/party', 'DELETE', undefined, 404);
+  assert.deepEqual((await messages()).find((message) => message.id === target.id).reactions, target.reactions, 'removing an emoji removes its reactions');
+  assert.equal((await image(alice.cookie)).status, 404);
+  assert.equal(stored(), filesBefore);
+}
+
 async function main() {
   prepareLegacyFixture();
   for (const script of ['create-key', 'encrypt-db']) {
@@ -375,6 +460,9 @@ async function main() {
   await sendSocket(adminLive, 'message', { room: 'socket-room', text: 'Live message in restored channel' });
   await expectSocketEvent(adminLive, 'message', (message) => message.room === 'socket-room' && message.text === 'Live message in restored channel');
   await admin.request('/api/admin/rooms/socket-room/permanent', 'DELETE');
+
+  await checkUnread(admin);
+  await checkCustomEmoji(admin, alice, await login('bob'));
 
   console.log('Checking maintenance blocks live and new non-admin sessions…');
   const connected = await socketSession(alice);
